@@ -1,19 +1,19 @@
-extends Node2D
-## 萌怪大冒險 (Cute Monster Survival) — battle scene + screen flow.
-## P2-01 modular structure:
-##   data/     HeroData, MonsterData, SkillData (all numbers)
-##   managers/ GameManager (screens), PlayerData (profile/save)
-##   ui/       MenuUI (main menu, lobby, hero select, results)
+extends Node3D
+## 萌怪大冒險 battle scene (P2-02: 3D chibi heroes, top-down).
+## Modular: data/ numbers, managers/ flow+save, ui/ menus.
 ## Project 2 only; never mix with Project 1 (Lost Island).
+## Units: 1 unit = 10 px of the old 2D design; speeds scaled /10.
 
-const PLAYER_RADIUS := 30.0
+const PLAYER_RADIUS := 0.55
+const SCALE := 0.1
+const MONSTER_SCALE := 0.027
 
 var _game := GameManager.new()
 var _player := PlayerData.new()
 var _hero: Dictionary = {}
 var _menu: CanvasLayer
 
-var _player_pos := Vector2.ZERO
+var _player_pos := Vector3.ZERO
 var _player_hp := 100.0
 var _level := 1
 var _xp := 0
@@ -23,8 +23,11 @@ var _fire_interval := 0.5
 var _fire_timer := 0.0
 var _spawn_timer := 0.0
 var _hurt_cooldown := 0.0
-var _facing := 1.0
-var _bob := 0.0
+var _hurt_flash := 0.0
+var _death_timer := -1.0
+var _walk_phase := 0.0
+var _aim_dir := Vector3.FORWARD
+var _mouse_aim := false
 var _toast := ""
 var _toast_timer := 0.0
 
@@ -32,32 +35,80 @@ var _monsters: Array[Dictionary] = []
 var _projectiles: Array[Dictionary] = []
 var _stars: Array[Dictionary] = []
 var _coins: Array[Dictionary] = []
-var _flowers: Array[Vector2] = []
 
-var _camera: Camera2D
+var _camera: Camera3D
+var _hero_node: Node3D
+var _hero_parts: Dictionary = {}
+var _hero_hp_fill: MeshInstance3D
+var _world: Node3D
 var _hud: CanvasLayer
 var _hp_bar: ProgressBar
 var _xp_bar: ProgressBar
 var _info_label: Label
 var _toast_label: Label
+var _joystick: Control
+var _joy_vector := Vector2.ZERO
+var _joy_touch_id := -1
 
-var _touch_active := false
-var _touch_origin := Vector2.ZERO
-var _touch_current := Vector2.ZERO
 var _rng := RandomNumberGenerator.new()
+var _mat_cache: Dictionary = {}
+
+
+func _mat(color: Color) -> StandardMaterial3D:
+	if _mat_cache.has(color):
+		return _mat_cache[color]
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.albedo_color = color
+	_mat_cache[color] = m
+	return m
+
+
+func _mat_unique(color: Color) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.albedo_color = color
+	if color.a < 1.0:
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	return m
+
+
+func _sphere(parent: Node3D, pos: Vector3, radius: float, color: Color,
+		squash_y := 1.0) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var mesh := SphereMesh.new()
+	mesh.radius = radius
+	mesh.height = radius * 2.0
+	mesh.radial_segments = 20
+	mesh.rings = 12
+	mi.mesh = mesh
+	mi.material_override = _mat(color)
+	mi.position = pos
+	mi.scale.y = squash_y
+	parent.add_child(mi)
+	return mi
+
+
+func _box(parent: Node3D, pos: Vector3, size: Vector3, color: Color) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var mesh := BoxMesh.new()
+	mesh.size = size
+	mi.mesh = mesh
+	mi.material_override = _mat(color)
+	mi.position = pos
+	parent.add_child(mi)
+	return mi
 
 
 func _ready() -> void:
 	_rng.randomize()
 	_player.load_data()
 	_hero = HeroData.HEROES[_player.selected_hero]
-	_camera = Camera2D.new()
+	_build_world()
+	_camera = Camera3D.new()
+	_camera.fov = 50.0
 	add_child(_camera)
-	_camera.make_current()
-	for i in 220:
-		_flowers.append(Vector2(
-			_rng.randf_range(-MonsterData.WORLD_SIZE / 2, MonsterData.WORLD_SIZE / 2),
-			_rng.randf_range(-MonsterData.WORLD_SIZE / 2, MonsterData.WORLD_SIZE / 2)))
+	_build_hero()
 	_build_hud()
 	_menu = load("res://scripts/ui/menu_ui.gd").new()
 	add_child(_menu)
@@ -69,6 +120,150 @@ func _ready() -> void:
 	_menu.show_main_menu(_player)
 
 
+func _build_world() -> void:
+	_world = Node3D.new()
+	add_child(_world)
+	var env := WorldEnvironment.new()
+	var e := Environment.new()
+	e.background_mode = Environment.BG_COLOR
+	e.background_color = Color(0.62, 0.85, 0.62)
+	e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	e.ambient_light_color = Color(1, 1, 1)
+	e.ambient_light_energy = 1.0
+	env.environment = e
+	_world.add_child(env)
+	# Checker meadow via shader.
+	var ground := MeshInstance3D.new()
+	var plane := PlaneMesh.new()
+	var size := MonsterData.WORLD_SIZE * SCALE
+	plane.size = Vector2(size, size)
+	ground.mesh = plane
+	var shader := Shader.new()
+	shader.code = """
+shader_type spatial;
+render_mode unshaded;
+varying vec3 wp;
+void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
+void fragment() {
+	vec2 cell = floor(wp.xz / 4.0);
+	float c = mod(cell.x + cell.y, 2.0);
+	ALBEDO = mix(vec3(0.66, 0.88, 0.62), vec3(0.60, 0.84, 0.57), c);
+}
+"""
+	var sm := ShaderMaterial.new()
+	sm.shader = shader
+	ground.material_override = sm
+	_world.add_child(ground)
+	# Border fence.
+	var half := size / 2.0
+	for i in 4:
+		var pos: Vector3 = [Vector3(0, 0.4, -half), Vector3(0, 0.4, half),
+			Vector3(-half, 0.4, 0), Vector3(half, 0.4, 0)][i]
+		var sz := Vector3(size, 0.8, 0.4) if i < 2 else Vector3(0.4, 0.8, size)
+		_box(_world, pos, sz, Color(0.45, 0.65, 0.40))
+	# Flowers + trees decoration.
+	for i in 140:
+		var p := Vector3(_rng.randf_range(-half + 2, half - 2), 0.12,
+			_rng.randf_range(-half + 2, half - 2))
+		_sphere(_world, p, 0.16, Color(1.0, 0.75, 0.85), 0.6)
+	for i in 26:
+		var p := Vector3(_rng.randf_range(-half + 4, half - 4), 0,
+			_rng.randf_range(-half + 4, half - 4))
+		if p.length() < 8.0:
+			continue
+		_box(_world, p + Vector3(0, 0.7, 0), Vector3(0.45, 1.4, 0.45),
+			Color(0.55, 0.38, 0.22))
+		_sphere(_world, p + Vector3(0, 2.1, 0), 1.25, Color(0.35, 0.72, 0.38))
+		_sphere(_world, p + Vector3(0.7, 1.6, 0.3), 0.85, Color(0.42, 0.78, 0.42))
+
+
+func _build_hero() -> void:
+	if _hero_node:
+		_hero_node.queue_free()
+	_hero_node = Node3D.new()
+	_hero_node.scale = Vector3.ONE * 1.35
+	add_child(_hero_node)
+	_hero_parts.clear()
+	var body_c: Color = _hero.body
+	var belly_c: Color = _hero.belly
+	# Shadow blob.
+	var shadow := _sphere(_hero_node, Vector3(0, 0.03, 0), 0.55,
+		Color(0, 0, 0, 0.18), 0.08)
+	shadow.material_override = _mat_unique(Color(0, 0, 0, 0.18))
+	var rig := Node3D.new()
+	rig.name = "Rig"
+	_hero_node.add_child(rig)
+	_hero_parts["rig"] = rig
+	# Body + belly + head merged chibi style.
+	var body := _sphere(rig, Vector3(0, 0.72, 0), 0.58, body_c, 1.05)
+	_hero_parts["body"] = body
+	_sphere(rig, Vector3(0, 0.58, -0.34), 0.40, belly_c, 1.0)
+	# Eyes + cheeks (front = -Z).
+	_sphere(rig, Vector3(-0.20, 0.92, -0.50), 0.085, Color(0.13, 0.16, 0.20))
+	_sphere(rig, Vector3(0.20, 0.92, -0.50), 0.085, Color(0.13, 0.16, 0.20))
+	_sphere(rig, Vector3(-0.38, 0.72, -0.42), 0.11, Color(1.0, 0.65, 0.70))
+	_sphere(rig, Vector3(0.38, 0.72, -0.42), 0.11, Color(1.0, 0.65, 0.70))
+	# Arms + feet with pivots for walk swing.
+	for side in [-1.0, 1.0]:
+		var arm_pivot := Node3D.new()
+		arm_pivot.position = Vector3(side * 0.55, 0.85, 0)
+		rig.add_child(arm_pivot)
+		_sphere(arm_pivot, Vector3(side * 0.10, -0.28, 0), 0.17, body_c)
+		_hero_parts["arm_l" if side < 0 else "arm_r"] = arm_pivot
+		var foot_pivot := Node3D.new()
+		foot_pivot.position = Vector3(side * 0.26, 0.28, 0)
+		rig.add_child(foot_pivot)
+		_sphere(foot_pivot, Vector3(0, -0.16, -0.08), 0.19,
+			Color(0.35, 0.30, 0.32), 0.7)
+		_hero_parts["foot_l" if side < 0 else "foot_r"] = foot_pivot
+	# Class accessory.
+	match _player.selected_hero:
+		"swordsman":
+			_sphere(rig, Vector3(0, 1.30, 0), 0.30, Color(0.78, 0.83, 0.90), 0.75)
+			var sword := _box(rig, Vector3(0.85, 0.75, -0.25),
+				Vector3(0.10, 0.95, 0.22), Color(0.88, 0.92, 0.96))
+			sword.rotation_degrees = Vector3(35, 0, -25)
+			_box(rig, Vector3(0.72, 0.42, -0.05), Vector3(0.34, 0.09, 0.30),
+				Color(0.95, 0.78, 0.30))
+		"mage":
+			var hat := MeshInstance3D.new()
+			var cone := CylinderMesh.new()
+			cone.top_radius = 0.02
+			cone.bottom_radius = 0.52
+			cone.height = 0.95
+			hat.mesh = cone
+			hat.material_override = _mat(Color(0.45, 0.35, 0.85))
+			hat.position = Vector3(0.08, 1.62, 0)
+			hat.rotation_degrees.z = -12
+			rig.add_child(hat)
+			_sphere(rig, Vector3(0.28, 2.05, 0), 0.13, Color(1.0, 0.85, 0.30))
+			_box(rig, Vector3(0.80, 0.80, -0.20), Vector3(0.09, 1.05, 0.09),
+				Color(0.55, 0.38, 0.22))
+			_sphere(rig, Vector3(0.80, 1.42, -0.20), 0.17, Color(1.0, 0.60, 0.30))
+		"archer":
+			_sphere(rig, Vector3(0.22, 1.42, 0), 0.16, Color(0.40, 0.80, 0.40), 1.5)
+			var bow := MeshInstance3D.new()
+			var torus := TorusMesh.new()
+			torus.inner_radius = 0.42
+			torus.outer_radius = 0.50
+			bow.mesh = torus
+			bow.material_override = _mat(Color(0.55, 0.38, 0.20))
+			bow.position = Vector3(0.78, 0.80, -0.25)
+			bow.rotation_degrees = Vector3(0, 90, 0)
+			rig.add_child(bow)
+	# HP bar above hero (billboard quads).
+	var bar_bg := _box(_hero_node, Vector3(0, 1.95, 0), Vector3(1.15, 0.14, 0.03),
+		Color(0, 0, 0, 0.45))
+	bar_bg.material_override = _mat_unique(Color(0, 0, 0, 0.45))
+	(bar_bg.material_override as StandardMaterial3D).billboard_mode = \
+		BaseMaterial3D.BILLBOARD_ENABLED
+	_hero_hp_fill = _box(_hero_node, Vector3(0, 1.95, 0), Vector3(1.08, 0.09, 0.04),
+		Color(0.45, 0.95, 0.50))
+	_hero_hp_fill.material_override = _mat_unique(Color(0.45, 0.95, 0.50))
+	(_hero_hp_fill.material_override as StandardMaterial3D).billboard_mode = \
+		BaseMaterial3D.BILLBOARD_ENABLED
+
+
 func _on_enter_lobby() -> void:
 	_game.go_to(GameManager.Screen.LOBBY)
 	_menu.show_lobby(_player)
@@ -78,25 +273,31 @@ func _on_hero_chosen(hero_id: String) -> void:
 	_player.selected_hero = hero_id
 	_player.save_data()
 	_hero = HeroData.HEROES[hero_id]
+	_build_hero()
 	_start_battle()
 
 
 func _start_battle() -> void:
 	_game.start_run()
 	_menu.hide_all()
-	_player_pos = Vector2.ZERO
+	_clear_entities()
+	_player_pos = Vector3.ZERO
 	_player_hp = _hero.max_hp
 	_level = 1
 	_xp = 0
 	_xp_next = 5
 	_damage = _hero.damage
 	_fire_interval = _hero.fire_interval
-	_monsters.clear()
-	_projectiles.clear()
-	_stars.clear()
-	_coins.clear()
+	_death_timer = -1.0
 	_toast = "%s 出發！怪物來了" % _hero.name
 	_toast_timer = 2.5
+
+
+func _clear_entities() -> void:
+	for list in [_monsters, _projectiles, _stars, _coins]:
+		for e in list:
+			(e.node as Node3D).queue_free()
+		list.clear()
 
 
 func _end_battle() -> void:
@@ -125,6 +326,13 @@ func _build_hud() -> void:
 	_toast_label.add_theme_font_size_override("font_size", 38)
 	_toast_label.add_theme_color_override("font_color", Color(1.0, 0.55, 0.15))
 	_hud.add_child(_toast_label)
+	# Virtual joystick (bottom-left), drawn by JoystickDraw below.
+	_joystick = Control.new()
+	_joystick.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	_joystick.position = Vector2(36, -236)
+	_joystick.size = Vector2(200, 200)
+	_joystick.set_script(load("res://scripts/ui/joystick.gd"))
+	_hud.add_child(_joystick)
 
 
 func _make_bar(pos: Vector2, size_v: Vector2, color: Color) -> ProgressBar:
@@ -153,66 +361,131 @@ func _format_time(t: float) -> String:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if _game.screen != GameManager.Screen.BATTLE:
+		return
 	if event is InputEventScreenTouch:
 		var touch := event as InputEventScreenTouch
-		if touch.pressed:
-			_touch_active = true
-			_touch_origin = touch.position
-			_touch_current = touch.position
-		else:
-			_touch_active = false
+		var center := _joystick.global_position + _joystick.size / 2.0
+		if touch.pressed and touch.position.distance_to(center) < 170.0:
+			_joy_touch_id = touch.index
+			_update_joy(touch.position)
+		elif not touch.pressed and touch.index == _joy_touch_id:
+			_joy_touch_id = -1
+			_joy_vector = Vector2.ZERO
+			_joystick.set("knob", Vector2.ZERO)
 	elif event is InputEventScreenDrag:
-		_touch_current = (event as InputEventScreenDrag).position
+		var drag := event as InputEventScreenDrag
+		if drag.index == _joy_touch_id:
+			_update_joy(drag.position)
+	elif event is InputEventMouseMotion:
+		_mouse_aim = true
+
+
+func _update_joy(screen_pos: Vector2) -> void:
+	var center := _joystick.global_position + _joystick.size / 2.0
+	var offset := screen_pos - center
+	if offset.length() > 78.0:
+		offset = offset.normalized() * 78.0
+	_joy_vector = offset / 78.0
+	_joystick.set("knob", offset)
 
 
 func _process(delta: float) -> void:
 	if _game.screen == GameManager.Screen.BATTLE:
 		_update_battle(delta)
 	_hud.visible = _game.screen == GameManager.Screen.BATTLE
-	_camera.position = _player_pos
+	# Camera: angled top-down follow.
+	var cam_target := _player_pos + Vector3(0, 14.5, 8.0)
+	_camera.position = _camera.position.lerp(cam_target, minf(1.0, delta * 6.0)) \
+		if _camera.position != Vector3.ZERO else cam_target
+	_camera.look_at(_player_pos + Vector3(0, 0.5, -1.5), Vector3.UP)
+	_hero_node.position = _player_pos
 	_hp_bar.value = _player_hp / _hero.max_hp * 100.0
 	_xp_bar.value = float(_xp) / float(_xp_next) * 100.0
 	_info_label.text = "%s 等級 %d　擊敗 %d　金幣 %d　時間 %s" % [
 		_hero.name, _level, _game.run_kills, _game.run_coins,
 		_format_time(_game.run_time)]
 	_toast_label.text = _toast if _toast_timer > 0.0 else ""
-	queue_redraw()
+	if _hero_hp_fill:
+		var ratio := clampf(_player_hp / _hero.max_hp, 0.0, 1.0)
+		_hero_hp_fill.scale.x = maxf(ratio, 0.001)
+		_hero_hp_fill.position.x = -0.54 * (1.0 - ratio)
 
 
 func _update_battle(delta: float) -> void:
 	_game.run_time += delta
 	_toast_timer = maxf(0.0, _toast_timer - delta)
 	_hurt_cooldown = maxf(0.0, _hurt_cooldown - delta)
+	_hurt_flash = maxf(0.0, _hurt_flash - delta)
 
-	var move := Input.get_vector("move_left", "move_right", "move_up", "move_down")
-	if _touch_active:
-		var drag := _touch_current - _touch_origin
-		if drag.length() > 24.0:
-			move = drag.normalized()
+	if _death_timer >= 0.0:
+		_death_timer += delta
+		var rig: Node3D = _hero_parts.rig
+		rig.rotation_degrees.x = -minf(_death_timer * 160.0, 88.0)
+		rig.position.y = -minf(_death_timer * 0.25, 0.2)
+		if _death_timer > 1.4:
+			_death_timer = -1.0
+			rig.rotation_degrees.x = 0.0
+			rig.position.y = 0.0
+			_end_battle()
+		return
+
+	var move2 := Input.get_vector("move_left", "move_right", "move_up", "move_down")
+	if _joy_vector.length() > 0.12:
+		move2 = _joy_vector
+	var move := Vector3(move2.x, 0, move2.y)
 	if move.length() > 0.05:
-		_player_pos += move.normalized() * _hero.speed * delta
-		_facing = signf(move.x) if absf(move.x) > 0.1 else _facing
-		_bob += delta * 11.0
-	var half := MonsterData.WORLD_SIZE / 2.0 - PLAYER_RADIUS
+		move = move.normalized()
+		_player_pos += move * _hero.speed * SCALE * delta
+		_walk_phase += delta * 11.0
+		if not _mouse_aim:
+			_aim_dir = move
+	var half := MonsterData.WORLD_SIZE * SCALE / 2.0 - PLAYER_RADIUS
 	_player_pos.x = clampf(_player_pos.x, -half, half)
-	_player_pos.y = clampf(_player_pos.y, -half, half)
+	_player_pos.z = clampf(_player_pos.z, -half, half)
+
+	# Mouse aim: hero faces cursor ground point (desktop).
+	if _mouse_aim and _joy_touch_id == -1:
+		var mouse := get_viewport().get_mouse_position()
+		var from := _camera.project_ray_origin(mouse)
+		var dir := _camera.project_ray_normal(mouse)
+		if absf(dir.y) > 0.001:
+			var ground_point := from + dir * (-from.y / dir.y)
+			var to_mouse := ground_point - _player_pos
+			to_mouse.y = 0
+			if to_mouse.length() > 0.6:
+				_aim_dir = to_mouse.normalized()
+	# Rotate hero toward aim smoothly.
+	var target_yaw := atan2(-_aim_dir.x, -_aim_dir.z)
+	_hero_node.rotation.y = lerp_angle(_hero_node.rotation.y, target_yaw,
+		minf(1.0, delta * 12.0))
+	# Walk animation: limb swing + bob; hurt flash.
+	var swing := sin(_walk_phase) * (0.75 if move.length() > 0.05 else 0.0)
+	(_hero_parts.arm_l as Node3D).rotation.x = swing
+	(_hero_parts.arm_r as Node3D).rotation.x = -swing
+	(_hero_parts.foot_l as Node3D).rotation.x = -swing
+	(_hero_parts.foot_r as Node3D).rotation.x = swing
+	(_hero_parts.rig as Node3D).position.y = absf(sin(_walk_phase)) * 0.09 \
+		if move.length() > 0.05 else sin(Time.get_ticks_msec() * 0.003) * 0.03
+	(_hero_parts.body as MeshInstance3D).material_override = \
+		_mat(Color(1, 0.45, 0.45)) if _hurt_flash > 0.0 else _mat(_hero.body)
 
 	_spawn_timer -= delta
 	if _spawn_timer <= 0.0:
 		_spawn_timer = clampf(1.15 - _game.run_time * 0.006, 0.32, 1.15)
 		_spawn_monster()
-
 	_fire_timer -= delta
 	if _fire_timer <= 0.0:
 		_fire_timer = _fire_interval
 		_fire()
-
 	_update_projectiles(delta)
 	_update_monsters(delta)
 	_update_pickups(delta)
 
-	if _player_hp <= 0.0:
-		_end_battle()
+	if _player_hp <= 0.0 and _death_timer < 0.0:
+		_death_timer = 0.0
+		_toast = "倒下了..."
+		_toast_timer = 1.4
 
 
 func _spawn_monster() -> void:
@@ -227,14 +500,47 @@ func _spawn_monster() -> void:
 		kind = "jelly"
 	var data: Dictionary = MonsterData.TYPES[kind]
 	var angle := _rng.randf_range(0.0, TAU)
-	var pos := _player_pos + Vector2(cos(angle), sin(angle)) * _rng.randf_range(620.0, 780.0)
-	var half := MonsterData.WORLD_SIZE / 2.0 - 60.0
+	var pos := _player_pos + Vector3(cos(angle), 0, sin(angle)) * \
+		_rng.randf_range(15.0, 18.0)
+	var half := MonsterData.WORLD_SIZE * SCALE / 2.0 - 1.5
 	pos.x = clampf(pos.x, -half, half)
-	pos.y = clampf(pos.y, -half, half)
+	pos.z = clampf(pos.z, -half, half)
 	var hp_scale := 1.0 + t / 90.0
+	var node := _build_monster_node(kind, data)
+	node.position = pos
+	add_child(node)
 	_monsters.append({"kind": kind, "pos": pos, "hp": data.hp * hp_scale,
 		"max_hp": data.hp * hp_scale, "wobble": _rng.randf_range(0.0, TAU),
-		"flash": 0.0})
+		"flash": 0.0, "node": node})
+
+
+func _build_monster_node(kind: String, data: Dictionary) -> Node3D:
+	var node := Node3D.new()
+	var r: float = data.radius * MONSTER_SCALE
+	var body := _sphere(node, Vector3(0, r * 0.82, 0), r, data.color, 0.88)
+	body.name = "Body"
+	_sphere(node, Vector3(-r * 0.34, r * 1.02, -r * 0.82), r * 0.13,
+		Color(0.15, 0.15, 0.20))
+	_sphere(node, Vector3(r * 0.34, r * 1.02, -r * 0.82), r * 0.13,
+		Color(0.15, 0.15, 0.20))
+	_sphere(node, Vector3(-r * 0.62, r * 0.72, -r * 0.72), r * 0.18, data.cheek)
+	_sphere(node, Vector3(r * 0.62, r * 0.72, -r * 0.72), r * 0.18, data.cheek)
+	if kind == "king":
+		_box(node, Vector3(0, r * 1.78, 0), Vector3(r * 0.9, r * 0.42, r * 0.9),
+			Color(1.0, 0.82, 0.25))
+	# HP bar.
+	var bg := _box(node, Vector3(0, r * 2.05, 0), Vector3(r * 1.8, 0.11, 0.03),
+		Color(0, 0, 0, 0.45))
+	bg.material_override = _mat_unique(Color(0, 0, 0, 0.45))
+	(bg.material_override as StandardMaterial3D).billboard_mode = \
+		BaseMaterial3D.BILLBOARD_ENABLED
+	var fill := _box(node, Vector3(0, r * 2.05, 0), Vector3(r * 1.72, 0.07, 0.04),
+		Color(0.45, 0.90, 0.45))
+	fill.name = "HpFill"
+	fill.material_override = _mat_unique(Color(0.45, 0.90, 0.45))
+	(fill.material_override as StandardMaterial3D).billboard_mode = \
+		BaseMaterial3D.BILLBOARD_ENABLED
+	return node
 
 
 func _fire() -> void:
@@ -247,9 +553,16 @@ func _fire() -> void:
 		if d < best:
 			best = d
 			nearest = m
-	var dir: Vector2 = (nearest.pos - _player_pos).normalized()
-	_projectiles.append({"pos": _player_pos + dir * (PLAYER_RADIUS + 8.0),
-		"vel": dir * _hero.projectile_speed, "life": 1.4})
+	var dir: Vector3 = (nearest.pos - _player_pos)
+	dir.y = 0
+	dir = dir.normalized()
+	var node := Node3D.new()
+	_sphere(node, Vector3(0, 0.85, 0), _hero.projectile_radius * SCALE * 0.55,
+		_hero.projectile)
+	node.position = _player_pos + dir * (PLAYER_RADIUS + 0.25)
+	add_child(node)
+	_projectiles.append({"pos": node.position,
+		"vel": dir * _hero.projectile_speed * SCALE, "life": 1.4, "node": node})
 
 
 func _update_projectiles(delta: float) -> void:
@@ -257,15 +570,18 @@ func _update_projectiles(delta: float) -> void:
 	for p in _projectiles:
 		p.pos += p.vel * delta
 		p.life -= delta
+		(p.node as Node3D).position = p.pos
 		var hit := false
 		for m in _monsters:
 			var data: Dictionary = MonsterData.TYPES[m.kind]
-			if p.pos.distance_to(m.pos) < data.radius + _hero.projectile_radius:
+			if p.pos.distance_to(m.pos) < data.radius * MONSTER_SCALE + _hero.projectile_radius * SCALE:
 				m.hp -= _damage
 				m.flash = 0.12
 				hit = true
 				break
-		if not hit and p.life > 0.0:
+		if hit or p.life <= 0.0:
+			(p.node as Node3D).queue_free()
+		else:
 			kept.append(p)
 	_projectiles = kept
 
@@ -279,47 +595,71 @@ func _update_monsters(delta: float) -> void:
 		if m.hp <= 0.0:
 			_game.run_kills += 1
 			for i in int(data.xp):
-				_stars.append({"pos": m.pos + Vector2(
-					_rng.randf_range(-26, 26), _rng.randf_range(-26, 26)),
-					"spin": _rng.randf_range(0.0, TAU)})
+				_spawn_pickup(_stars, m.pos, Color(1.0, 0.85, 0.25), 0.20)
 			if _rng.randf() < data.coin_chance:
-				_coins.append({"pos": m.pos, "spin": 0.0})
+				_spawn_pickup(_coins, m.pos, Color(1.0, 0.82, 0.25), 0.22)
+			(m.node as Node3D).queue_free()
 			continue
-		var to_player: Vector2 = _player_pos - m.pos
-		if to_player.length() > data.radius + PLAYER_RADIUS - 6.0:
-			m.pos += to_player.normalized() * data.speed * delta
+		var to_player: Vector3 = _player_pos - m.pos
+		to_player.y = 0
+		var reach: float = data.radius * MONSTER_SCALE + PLAYER_RADIUS - 0.15
+		if to_player.length() > reach:
+			m.pos += to_player.normalized() * data.speed * SCALE * delta
 		elif _hurt_cooldown <= 0.0:
 			_player_hp -= data.damage
 			_hurt_cooldown = 0.55
+			_hurt_flash = 0.25
 			_toast = "好痛！"
 			_toast_timer = 0.8
+		var node := m.node as Node3D
+		node.position = m.pos
+		if to_player.length() > 0.1:
+			node.rotation.y = atan2(-to_player.x, -to_player.z)
+		var body := node.get_node("Body") as MeshInstance3D
+		body.scale.y = 0.88 + sin(m.wobble) * 0.10
+		body.material_override = _mat(Color(1, 1, 1)) if m.flash > 0.0 \
+			else _mat(data.color)
+		var fill := node.get_node("HpFill") as MeshInstance3D
+		var ratio := clampf(m.hp / m.max_hp, 0.0, 1.0)
+		fill.scale.x = maxf(ratio, 0.001)
+		fill.visible = m.hp < m.max_hp
 		kept.append(m)
 	_monsters = kept
 
 
+func _spawn_pickup(list: Array[Dictionary], pos: Vector3, color: Color,
+		radius: float) -> void:
+	var node := Node3D.new()
+	_sphere(node, Vector3(0, 0.45, 0), radius, color, 1.25)
+	node.position = pos + Vector3(_rng.randf_range(-0.6, 0.6), 0,
+		_rng.randf_range(-0.6, 0.6))
+	add_child(node)
+	list.append({"pos": node.position, "spin": _rng.randf_range(0.0, TAU),
+		"node": node})
+
+
 func _update_pickups(delta: float) -> void:
-	var kept_stars: Array[Dictionary] = []
-	for s in _stars:
+	_stars = _update_pickup_list(_stars, delta, func() -> void: _gain_xp(1))
+	_coins = _update_pickup_list(_coins, delta,
+		func() -> void: _game.run_coins += 1)
+
+
+func _update_pickup_list(list: Array[Dictionary], delta: float,
+		on_pick: Callable) -> Array[Dictionary]:
+	var kept: Array[Dictionary] = []
+	for s in list:
 		s.spin += delta * 4.0
 		var d: float = s.pos.distance_to(_player_pos)
-		if d < 150.0:
-			s.pos = s.pos.move_toward(_player_pos, 420.0 * delta)
-		if d < PLAYER_RADIUS + 14.0:
-			_gain_xp(1)
+		if d < 3.6:
+			s.pos = s.pos.move_toward(_player_pos, 10.5 * delta)
+		(s.node as Node3D).position = s.pos + Vector3(0, sin(s.spin) * 0.12, 0)
+		(s.node as Node3D).rotation.y = s.spin
+		if d < PLAYER_RADIUS + 0.35:
+			on_pick.call()
+			(s.node as Node3D).queue_free()
 		else:
-			kept_stars.append(s)
-	_stars = kept_stars
-	var kept_coins: Array[Dictionary] = []
-	for c in _coins:
-		c.spin += delta * 5.0
-		var d: float = c.pos.distance_to(_player_pos)
-		if d < 150.0:
-			c.pos = c.pos.move_toward(_player_pos, 460.0 * delta)
-		if d < PLAYER_RADIUS + 14.0:
-			_game.run_coins += 1
-		else:
-			kept_coins.append(c)
-	_coins = kept_coins
+			kept.append(s)
+	return kept
 
 
 func _gain_xp(amount: int) -> void:
@@ -334,121 +674,3 @@ func _gain_xp(amount: int) -> void:
 		_player_hp = minf(_hero.max_hp, _player_hp + SkillData.LEVEL_HEAL)
 		_toast = "升級了！等級 %d" % _level
 		_toast_timer = 2.2
-
-
-func _draw() -> void:
-	var half := MonsterData.WORLD_SIZE / 2.0
-	draw_rect(Rect2(-half, -half, MonsterData.WORLD_SIZE, MonsterData.WORLD_SIZE),
-		Color(0.66, 0.88, 0.62))
-	var cell := 200.0
-	var start := Vector2(floor((_player_pos.x - 900.0) / cell),
-		floor((_player_pos.y - 700.0) / cell))
-	for ix in range(int(start.x), int(start.x) + 11):
-		for iy in range(int(start.y), int(start.y) + 9):
-			if (ix + iy) % 2 == 0:
-				draw_rect(Rect2(ix * cell, iy * cell, cell, cell),
-					Color(0.60, 0.84, 0.57))
-	draw_rect(Rect2(-half, -half, MonsterData.WORLD_SIZE, MonsterData.WORLD_SIZE),
-		Color(0.35, 0.60, 0.35), false, 10.0)
-	for f in _flowers:
-		if f.distance_to(_player_pos) < 1000.0:
-			draw_circle(f, 6.0, Color(1.0, 0.75, 0.85))
-			draw_circle(f, 2.6, Color(1.0, 0.95, 0.55))
-	for s in _stars:
-		_draw_star(s.pos, 13.0, s.spin)
-	for c in _coins:
-		var w := absf(cos(c.spin)) * 11.0 + 3.0
-		draw_circle(c.pos, 12.0, Color(0.85, 0.62, 0.10))
-		draw_set_transform(c.pos, 0.0, Vector2(w / 12.0, 1.0))
-		draw_circle(Vector2.ZERO, 10.0, Color(1.0, 0.82, 0.25))
-		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-	for p in _projectiles:
-		draw_circle(p.pos, _hero.projectile_radius, _hero.projectile)
-		draw_circle(p.pos + Vector2(-4, -4), 4.0, Color(1, 1, 1, 0.9))
-	for m in _monsters:
-		_draw_monster(m)
-	_draw_player()
-
-
-func _draw_star(center: Vector2, r: float, spin: float) -> void:
-	var points := PackedVector2Array()
-	for i in 10:
-		var angle := spin + i * PI / 5.0 - PI / 2.0
-		var rad := r if i % 2 == 0 else r * 0.45
-		points.append(center + Vector2(cos(angle), sin(angle)) * rad)
-	draw_colored_polygon(points, Color(1.0, 0.85, 0.25))
-
-
-func _draw_monster(m: Dictionary) -> void:
-	var data: Dictionary = MonsterData.TYPES[m.kind]
-	var squash := 1.0 + sin(m.wobble) * 0.08
-	var r: float = data.radius
-	var body_color: Color = data.color
-	if m.flash > 0.0:
-		body_color = Color(1, 1, 1)
-	draw_circle(m.pos + Vector2(0, r * 0.72), r * 0.8, Color(0, 0, 0, 0.14))
-	var points := PackedVector2Array()
-	for i in 28:
-		var a := i * TAU / 28.0
-		points.append(m.pos + Vector2(cos(a) * r / squash, sin(a) * r * squash - r * 0.12))
-	draw_colored_polygon(points, body_color)
-	if m.kind == "king":
-		var crown := PackedVector2Array([
-			m.pos + Vector2(-20, -r - 6), m.pos + Vector2(-20, -r - 26),
-			m.pos + Vector2(-7, -r - 12), m.pos + Vector2(0, -r - 30),
-			m.pos + Vector2(7, -r - 12), m.pos + Vector2(20, -r - 26),
-			m.pos + Vector2(20, -r - 6)])
-		draw_colored_polygon(crown, Color(1.0, 0.82, 0.25))
-	var eye_y: float = m.pos.y - r * 0.22
-	draw_circle(Vector2(m.pos.x - r * 0.34, eye_y), r * 0.11, Color(0.15, 0.15, 0.20))
-	draw_circle(Vector2(m.pos.x + r * 0.34, eye_y), r * 0.11, Color(0.15, 0.15, 0.20))
-	draw_circle(Vector2(m.pos.x - r * 0.58, m.pos.y + r * 0.05), r * 0.16, data.cheek)
-	draw_circle(Vector2(m.pos.x + r * 0.58, m.pos.y + r * 0.05), r * 0.16, data.cheek)
-	draw_arc(Vector2(m.pos.x, m.pos.y + r * 0.02), r * 0.20, 0.25, PI - 0.25, 12,
-		Color(0.35, 0.20, 0.25), 3.0)
-	if m.hp < m.max_hp:
-		var w := r * 1.7
-		draw_rect(Rect2(m.pos.x - w / 2, m.pos.y - r - 16, w, 7), Color(0, 0, 0, 0.30))
-		draw_rect(Rect2(m.pos.x - w / 2, m.pos.y - r - 16, w * m.hp / m.max_hp, 7),
-			Color(0.45, 0.90, 0.45))
-
-
-func _draw_player() -> void:
-	var bounce := absf(sin(_bob)) * 5.0
-	var center := _player_pos + Vector2(0, -bounce)
-	draw_circle(_player_pos + Vector2(0, PLAYER_RADIUS * 0.78),
-		PLAYER_RADIUS * 0.82, Color(0, 0, 0, 0.16))
-	draw_circle(center, PLAYER_RADIUS, _hero.body)
-	draw_circle(center + Vector2(0, 8), PLAYER_RADIUS * 0.62, _hero.belly)
-	# Hero accessory per class.
-	match _player.selected_hero:
-		"swordsman":
-			var sword := PackedVector2Array([
-				center + Vector2(26, 6), center + Vector2(52, -22),
-				center + Vector2(58, -16), center + Vector2(34, 12)])
-			draw_colored_polygon(sword, Color(0.85, 0.90, 0.95))
-			draw_circle(center + Vector2(0, -PLAYER_RADIUS + 2), 12.0,
-				Color(0.75, 0.80, 0.88))
-		"mage":
-			var hat := PackedVector2Array([
-				center + Vector2(-24, -PLAYER_RADIUS + 8),
-				center + Vector2(24, -PLAYER_RADIUS + 8),
-				center + Vector2(6, -PLAYER_RADIUS - 34)])
-			draw_colored_polygon(hat, Color(0.45, 0.35, 0.85))
-			draw_circle(center + Vector2(6, -PLAYER_RADIUS - 34), 6.0,
-				Color(1.0, 0.85, 0.30))
-		"archer":
-			draw_arc(center + Vector2(30, 0), 22.0, -1.2, 1.2, 16,
-				Color(0.55, 0.38, 0.20), 5.0)
-			draw_circle(center + Vector2(10, -PLAYER_RADIUS - 2), 8.0,
-				Color(0.40, 0.80, 0.40))
-	var look := _facing * 5.0
-	draw_circle(center + Vector2(-11 + look, -6), 5.2, Color(0.13, 0.16, 0.20))
-	draw_circle(center + Vector2(11 + look, -6), 5.2, Color(0.13, 0.16, 0.20))
-	draw_circle(center + Vector2(-19, 4), 6.5, Color(1.0, 0.65, 0.70, 0.85))
-	draw_circle(center + Vector2(19, 4), 6.5, Color(1.0, 0.65, 0.70, 0.85))
-	draw_arc(center + Vector2(look, 2), 8.0, 0.3, PI - 0.3, 12,
-		Color(0.30, 0.35, 0.30), 3.0)
-	if _hurt_cooldown > 0.35:
-		draw_arc(center, PLAYER_RADIUS + 7.0, 0, TAU, 40,
-			Color(1.0, 0.40, 0.40, 0.8), 4.0)
