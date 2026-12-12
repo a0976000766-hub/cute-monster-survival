@@ -949,9 +949,14 @@ func _update_damage_numbers(delta: float) -> void:
 
 func _build_choice_panel() -> void:
 	_choice_panel = PanelContainer.new()
-	_choice_panel.set_anchors_preset(Control.PRESET_CENTER)
-	_choice_panel.position = Vector2(-330, -230)
-	_choice_panel.size = Vector2(660, 460)
+	_choice_panel.anchor_left = 0.5
+	_choice_panel.anchor_right = 0.5
+	_choice_panel.anchor_top = 0.5
+	_choice_panel.anchor_bottom = 0.5
+	_choice_panel.offset_left = -330
+	_choice_panel.offset_right = 330
+	_choice_panel.offset_top = -230
+	_choice_panel.offset_bottom = 230
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.10, 0.16, 0.28, 0.96)
 	style.corner_radius_top_left = 24
@@ -966,12 +971,12 @@ func _build_choice_panel() -> void:
 	var title := Label.new()
 	title.text = "升級！選擇一個技能"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 40)
+	title.add_theme_font_size_override("font_size", 48)
 	vbox.add_child(title)
 	for i in 3:
 		var btn := Button.new()
-		btn.custom_minimum_size = Vector2(600, 104)
-		btn.add_theme_font_size_override("font_size", 32)
+		btn.custom_minimum_size = Vector2(600, 140)
+		btn.add_theme_font_size_override("font_size", 42)
 		btn.pressed.connect(_on_skill_chosen.bind(i))
 		vbox.add_child(btn)
 		_choice_buttons.append(btn)
@@ -994,9 +999,11 @@ func _show_choices() -> void:
 		var lv: int = int(_skills_owned.get(id, 0))
 		_choice_buttons[i].text = "%s Lv.%d\n%s" % [info.name, lv + 1, info.desc]
 	var view := get_viewport().get_visible_rect().size
-	var w := minf(660.0, view.x - 32.0)
-	_choice_panel.size = Vector2(w, 460)
-	_choice_panel.position = Vector2(-w / 2.0, -230)
+	var w := minf(920.0, view.x - 48.0)
+	_choice_panel.offset_left = -w / 2.0
+	_choice_panel.offset_right = w / 2.0
+	_choice_panel.offset_top = -300
+	_choice_panel.offset_bottom = 300
 	_choice_panel.visible = true
 	_choosing = true
 
