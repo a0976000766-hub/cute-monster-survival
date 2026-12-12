@@ -453,7 +453,7 @@ func _input(event: InputEvent) -> void:
 					-_joystick.global_position.x + 10.0,
 					view.x - 210.0 - (_joystick.global_position.x - _joystick.position.x))
 			else:
-				if drag.position.distance_to(_joy_press_pos) > 30.0:
+				if drag.position.distance_to(_joy_press_pos) > 110.0:
 					_joy_press_time = -999.0 # moved: not a long press
 				_update_joy(drag.position)
 	elif event is InputEventMouseMotion:
@@ -524,7 +524,7 @@ func _update_battle(delta: float) -> void:
 	# Long-press joystick to enter move mode.
 	if _joy_touch_id != -1 and not _joy_move_mode:
 		_joy_press_time += delta
-		if _joy_press_time > 0.5 and _joy_vector.length() < 0.25:
+		if _joy_press_time > 0.5 and _joy_vector.length() < 0.35:
 			_joy_move_mode = true
 			_joy_vector = Vector2.ZERO
 			_joystick.set("knob", Vector2.ZERO)
