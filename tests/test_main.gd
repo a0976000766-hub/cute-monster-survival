@@ -56,7 +56,17 @@ func _init() -> void:
 		ok = false
 	touch.pressed = false
 	scene._input(touch)
+	# P2-03: first death revives at 50% HP, second death ends the run.
 	scene._player_hp = 0.0
+	for i in 80:
+		scene._process(0.05)
+	print("after first death hp=", scene._player_hp, " revives=", scene._revives_left)
+	if scene._player_hp <= 0.0 or scene._revives_left != 0:
+		ok = false
+	if scene._game.screen != GameManager.Screen.BATTLE:
+		ok = false
+	scene._player_hp = 0.0
+	scene._hurt_cooldown = 0.0
 	for i in 40:
 		scene._process(0.05)
 	if scene._game.screen != GameManager.Screen.RESULTS:

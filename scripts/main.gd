@@ -26,6 +26,8 @@ var _spawn_timer := 0.0
 var _hurt_cooldown := 0.0
 var _hurt_flash := 0.0
 var _death_timer := -1.0
+var _revives_left := 0
+var _damage_numbers: Array[Dictionary] = []
 var _walk_phase := 0.0
 var _aim_dir := Vector3.FORWARD
 var _mouse_aim := false
@@ -320,6 +322,7 @@ func _start_battle() -> void:
 	_damage = _hero.damage
 	_fire_interval = _hero.fire_interval
 	_death_timer = -1.0
+	_revives_left = SkillData.REVIVE_COUNT
 	_toast = "%s 出發！怪物來了" % _hero.name
 	_toast_timer = 2.5
 
@@ -455,7 +458,25 @@ func _update_battle(delta: float) -> void:
 		var rig: Node3D = _hero_parts.rig
 		rig.rotation_degrees.x = -minf(_death_timer * 160.0, 88.0)
 		rig.position.y = -minf(_death_timer * 0.25, 0.2)
-		if _death_timer > 1.4:
+		if _revives_left > 0:
+			_toast = "復活倒數 %d" % maxi(0, int(ceil(SkillData.REVIVE_DELAY - _death_timer)))
+			_toast_timer = 0.2
+		if _death_timer > SkillData.REVIVE_DELAY and _revives_left > 0:
+			_revives_left -= 1
+			_death_timer = -1.0
+			rig.rotation_degrees.x = 0.0
+			rig.position.y = 0.0
+			_player_hp = _hero.max_hp * SkillData.REVIVE_HP_RATIO
+			_hurt_cooldown = 2.0
+			_toast = "復活了！"
+			_toast_timer = 2.0
+			# Push nearby monsters back so revival is survivable.
+			for m in _monsters:
+				var away: Vector3 = m.pos - _player_pos
+				away.y = 0
+				if away.length() < 6.0 and away.length() > 0.01:
+					m.pos += away.normalized() * 5.0
+		elif _death_timer > 1.4 and _revives_left <= 0:
 			_death_timer = -1.0
 			rig.rotation_degrees.x = 0.0
 			rig.position.y = 0.0
@@ -513,6 +534,7 @@ func _update_battle(delta: float) -> void:
 	_update_projectiles(delta)
 	_update_monsters(delta)
 	_update_pickups(delta)
+	_update_damage_numbers(delta)
 
 	if _player_hp <= 0.0 and _death_timer < 0.0:
 		_death_timer = 0.0
@@ -587,6 +609,8 @@ func _fire() -> void:
 			nearest = m
 	var dir: Vector3 = (nearest.pos - _player_pos)
 	dir.y = 0
+	if dir.length() > _hero.attack_range:
+		return
 	dir = dir.normalized()
 	var node := Node3D.new()
 	_sphere(node, Vector3(0, 0.85, 0), _hero.projectile_radius * SCALE * 0.55,
@@ -607,8 +631,15 @@ func _update_projectiles(delta: float) -> void:
 		for m in _monsters:
 			var data: Dictionary = MonsterData.TYPES[m.kind]
 			if p.pos.distance_to(m.pos) < data.radius * MONSTER_SCALE + _hero.projectile_radius * SCALE:
-				m.hp -= _damage
+				var is_crit: bool = _rng.randf() < _hero.crit_chance
+				var dealt: float = _damage * (SkillData.CRIT_MULTIPLIER if is_crit else 1.0)
+				m.hp -= dealt
 				m.flash = 0.12
+				var kb: Vector3 = p.vel
+				kb.y = 0
+				if kb.length() > 0.01:
+					m.pos += kb.normalized() * _hero.knockback
+				_spawn_damage_number(m.pos, dealt, is_crit)
 				hit = true
 				break
 		if hit or p.life <= 0.0:
@@ -639,7 +670,7 @@ func _update_monsters(delta: float) -> void:
 			m.pos += to_player.normalized() * data.speed * SPEED_SCALE * delta
 		elif _hurt_cooldown <= 0.0:
 			_player_hp -= data.damage
-			_hurt_cooldown = 0.55
+			_hurt_cooldown = SkillData.HURT_COOLDOWN
 			_hurt_flash = 0.25
 			_toast = "好痛！"
 			_toast_timer = 0.8
@@ -706,3 +737,31 @@ func _gain_xp(amount: int) -> void:
 		_player_hp = minf(_hero.max_hp, _player_hp + SkillData.LEVEL_HEAL)
 		_toast = "升級了！等級 %d" % _level
 		_toast_timer = 2.2
+
+
+func _spawn_damage_number(pos: Vector3, amount: float, is_crit: bool) -> void:
+	var label := Label3D.new()
+	label.text = ("暴擊 %d" % int(round(amount * 10.0))) if is_crit \
+		else str(int(round(amount * 10.0)))
+	label.font_size = 72 if is_crit else 52
+	label.modulate = Color(1.0, 0.45, 0.20) if is_crit else Color(1, 1, 1)
+	label.outline_size = 10
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.no_depth_test = true
+	label.position = pos + Vector3(_rng.randf_range(-0.3, 0.3), 1.6, 0)
+	add_child(label)
+	_damage_numbers.append({"node": label, "life": 0.8})
+
+
+func _update_damage_numbers(delta: float) -> void:
+	var kept: Array[Dictionary] = []
+	for d in _damage_numbers:
+		d.life -= delta
+		var label := d.node as Label3D
+		label.position.y += delta * 1.6
+		label.modulate.a = clampf(d.life / 0.8, 0.0, 1.0)
+		if d.life <= 0.0:
+			label.queue_free()
+		else:
+			kept.append(d)
+	_damage_numbers = kept

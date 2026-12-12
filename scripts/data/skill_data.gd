@@ -18,3 +18,10 @@ const LEVEL_DAMAGE_GAIN := 0.6
 const LEVEL_INTERVAL_FACTOR := 0.92
 const LEVEL_MIN_INTERVAL := 0.20
 const LEVEL_HEAL := 25.0
+
+# Combat rules (P2-03), centralized.
+const CRIT_MULTIPLIER := 2.0
+const REVIVE_COUNT := 1
+const REVIVE_HP_RATIO := 0.5
+const REVIVE_DELAY := 3.0
+const HURT_COOLDOWN := 0.55
