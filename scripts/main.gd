@@ -52,6 +52,20 @@ var _toast_label: Label
 var _joystick: Control
 var _joy_vector := Vector2.ZERO
 var _joy_touch_id := -1
+var _joy_press_time := 0.0
+var _joy_press_pos := Vector2.ZERO
+var _joy_move_mode := false
+var _skills_owned := {}
+var _skill_timers := {}
+var _shield_hp := 0.0
+var _shield_regen_delay := 0.0
+var _choosing := false
+var _pending_choices := 0
+var _choice_panel: PanelContainer
+var _choice_buttons: Array[Button] = []
+var _whirl_blades: Array[Node3D] = []
+var _whirl_angle := 0.0
+var _effects: Array[Dictionary] = []
 
 var _rng := RandomNumberGenerator.new()
 var _mat_cache: Dictionary = {}
@@ -323,6 +337,16 @@ func _start_battle() -> void:
 	_fire_interval = _hero.fire_interval
 	_death_timer = -1.0
 	_revives_left = SkillData.REVIVE_COUNT
+	_skills_owned.clear()
+	_skill_timers.clear()
+	_shield_hp = 0.0
+	_choosing = false
+	_pending_choices = 0
+	if _choice_panel:
+		_choice_panel.visible = false
+	for b in _whirl_blades:
+		b.queue_free()
+	_whirl_blades.clear()
 	_toast = "%s 出發！怪物來了" % _hero.name
 	_toast_timer = 2.5
 
@@ -368,6 +392,8 @@ func _build_hud() -> void:
 	_joystick.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_joystick.set_script(load("res://scripts/ui/joystick.gd"))
 	_hud.add_child(_joystick)
+	_load_joy_layout()
+	_build_choice_panel()
 
 
 func _make_bar(pos: Vector2, size_v: Vector2, color: Color) -> ProgressBar:
@@ -396,24 +422,60 @@ func _format_time(t: float) -> String:
 
 
 func _input(event: InputEvent) -> void:
-	if _game.screen != GameManager.Screen.BATTLE:
+	if _game.screen != GameManager.Screen.BATTLE or _choosing:
 		return
 	if event is InputEventScreenTouch:
 		var touch := event as InputEventScreenTouch
 		var center := _joystick.global_position + _joystick.size / 2.0
 		if touch.pressed and touch.position.distance_to(center) < 170.0:
 			_joy_touch_id = touch.index
+			_joy_press_time = 0.0
+			_joy_press_pos = touch.position
 			_update_joy(touch.position)
 		elif not touch.pressed and touch.index == _joy_touch_id:
+			if _joy_move_mode:
+				_save_joy_layout()
+				_joy_move_mode = false
+				_joystick.set("move_mode", false)
+				_toast = "搖桿位置已固定"
+				_toast_timer = 1.4
 			_joy_touch_id = -1
 			_joy_vector = Vector2.ZERO
 			_joystick.set("knob", Vector2.ZERO)
 	elif event is InputEventScreenDrag:
 		var drag := event as InputEventScreenDrag
 		if drag.index == _joy_touch_id:
-			_update_joy(drag.position)
+			if _joy_move_mode:
+				# Drag by finger delta only (phone web lesson).
+				_joystick.position += drag.relative
+				var view := get_viewport().get_visible_rect().size
+				_joystick.position.x = clampf(_joystick.position.x,
+					-_joystick.global_position.x + 10.0,
+					view.x - 210.0 - (_joystick.global_position.x - _joystick.position.x))
+			else:
+				if drag.position.distance_to(_joy_press_pos) > 30.0:
+					_joy_press_time = -999.0 # moved: not a long press
+				_update_joy(drag.position)
 	elif event is InputEventMouseMotion:
 		_mouse_aim = true
+
+
+func _save_joy_layout() -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("joystick", "global_position", _joystick.global_position)
+	cfg.save("user://touch_layout.cfg")
+
+
+func _load_joy_layout() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load("user://touch_layout.cfg") == OK:
+		var pos: Vector2 = cfg.get_value("joystick", "global_position", Vector2.ZERO)
+		var view := get_viewport().get_visible_rect().size
+		# Self-heal: discard off-screen saved positions.
+		if pos.x > -50.0 and pos.y > -50.0 and pos.x < view.x - 100.0 \
+				and pos.y < view.y - 100.0:
+			_joystick.set_anchors_preset(Control.PRESET_TOP_LEFT)
+			_joystick.global_position = pos
 
 
 func _update_joy(screen_pos: Vector2) -> void:
@@ -455,7 +517,20 @@ func _process(delta: float) -> void:
 
 
 func _update_battle(delta: float) -> void:
+	if _choosing:
+		return
 	_game.run_time += delta
+	_update_skills(delta)
+	# Long-press joystick to enter move mode.
+	if _joy_touch_id != -1 and not _joy_move_mode:
+		_joy_press_time += delta
+		if _joy_press_time > 0.5 and _joy_vector.length() < 0.25:
+			_joy_move_mode = true
+			_joy_vector = Vector2.ZERO
+			_joystick.set("knob", Vector2.ZERO)
+			_joystick.set("move_mode", true)
+			_toast = "移動搖桿中，放開手指固定位置"
+			_toast_timer = 1.6
 	_toast_timer = maxf(0.0, _toast_timer - delta)
 	_hurt_cooldown = maxf(0.0, _hurt_cooldown - delta)
 	_hurt_flash = maxf(0.0, _hurt_flash - delta)
@@ -686,8 +761,26 @@ func _update_projectiles(delta: float) -> void:
 		for m in _monsters:
 			var data: Dictionary = MonsterData.TYPES[m.kind]
 			if p.pos.distance_to(m.pos) < data.radius * MONSTER_SCALE + _hero.projectile_radius * SCALE:
+				var kind_p: String = str(p.get("kind", "basic"))
+				if kind_p == "fireball":
+					for m2 in _monsters:
+						if p.pos.distance_to(m2.pos) < float(p.aoe):
+							m2.hp -= float(p.damage)
+							m2.flash = 0.15
+							_spawn_damage_number(m2.pos, float(p.damage), false)
+					var boom := Node3D.new()
+					_sphere(boom, Vector3(0, 0.8, 0), float(p.aoe) * 0.8,
+						Color(1.0, 0.55, 0.20, 0.55))
+					boom.position = p.pos
+					add_child(boom)
+					_effects.append({"node": boom, "life": 0.28})
+					hit = true
+					break
 				var is_crit: bool = _rng.randf() < _hero.crit_chance
 				var dealt: float = _damage * (SkillData.CRIT_MULTIPLIER if is_crit else 1.0)
+				if kind_p == "ice":
+					dealt = float(p.damage)
+					m.slow_timer = float(p.slow)
 				m.hp -= dealt
 				m.flash = 0.12
 				var kb: Vector3 = p.vel
@@ -736,9 +829,19 @@ func _update_monsters(delta: float) -> void:
 				"sine":
 					var side := Vector3(-dir.z, 0, dir.x)
 					dir = (dir + side * sin(m.wobble * 1.7) * 0.85).normalized()
-			m.pos += dir * data.speed * SPEED_SCALE * speed_mul * delta
+			var slow_mul := 1.0
+			if float(m.get("slow_timer", 0.0)) > 0.0:
+				m.slow_timer = float(m.slow_timer) - delta
+				slow_mul = 0.45
+			m.pos += dir * data.speed * SPEED_SCALE * speed_mul * slow_mul * delta
 		elif _hurt_cooldown <= 0.0:
-			_player_hp -= data.damage
+			var dmg: float = data.damage
+			if _shield_hp > 0.0:
+				var absorbed := minf(_shield_hp, dmg)
+				_shield_hp -= absorbed
+				dmg -= absorbed
+			_shield_regen_delay = 4.0
+			_player_hp -= dmg
 			_hurt_cooldown = SkillData.HURT_COOLDOWN
 			_hurt_flash = 0.25
 			_toast = "好痛！"
@@ -811,6 +914,9 @@ func _gain_xp(amount: int) -> void:
 		_player_hp = minf(_hero.max_hp, _player_hp + SkillData.LEVEL_HEAL)
 		_toast = "升級了！等級 %d" % _level
 		_toast_timer = 2.2
+		_pending_choices += 1
+	if _pending_choices > 0 and not _choosing:
+		_show_choices()
 
 
 func _spawn_damage_number(pos: Vector3, amount: float, is_crit: bool) -> void:
@@ -839,3 +945,200 @@ func _update_damage_numbers(delta: float) -> void:
 		else:
 			kept.append(d)
 	_damage_numbers = kept
+
+
+func _build_choice_panel() -> void:
+	_choice_panel = PanelContainer.new()
+	_choice_panel.set_anchors_preset(Control.PRESET_CENTER)
+	_choice_panel.position = Vector2(-330, -230)
+	_choice_panel.size = Vector2(660, 460)
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.10, 0.16, 0.28, 0.96)
+	style.corner_radius_top_left = 24
+	style.corner_radius_top_right = 24
+	style.corner_radius_bottom_left = 24
+	style.corner_radius_bottom_right = 24
+	_choice_panel.add_theme_stylebox_override("panel", style)
+	_choice_panel.visible = false
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 16)
+	_choice_panel.add_child(vbox)
+	var title := Label.new()
+	title.text = "升級！選擇一個技能"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 40)
+	vbox.add_child(title)
+	for i in 3:
+		var btn := Button.new()
+		btn.custom_minimum_size = Vector2(600, 104)
+		btn.add_theme_font_size_override("font_size", 32)
+		btn.pressed.connect(_on_skill_chosen.bind(i))
+		vbox.add_child(btn)
+		_choice_buttons.append(btn)
+	_hud.add_child(_choice_panel)
+
+
+var _current_choices: Array[String] = []
+
+
+func _show_choices() -> void:
+	var pool: Array[String] = []
+	for id in SkillData.SKILLS:
+		if id != "bubble":
+			pool.append(id)
+	pool.shuffle()
+	_current_choices = pool.slice(0, 3)
+	for i in 3:
+		var id: String = _current_choices[i]
+		var info: Dictionary = SkillData.SKILLS[id]
+		var lv: int = int(_skills_owned.get(id, 0))
+		_choice_buttons[i].text = "%s Lv.%d\n%s" % [info.name, lv + 1, info.desc]
+	var view := get_viewport().get_visible_rect().size
+	var w := minf(660.0, view.x - 32.0)
+	_choice_panel.size = Vector2(w, 460)
+	_choice_panel.position = Vector2(-w / 2.0, -230)
+	_choice_panel.visible = true
+	_choosing = true
+
+
+func _on_skill_chosen(index: int) -> void:
+	var id: String = _current_choices[index]
+	_skills_owned[id] = int(_skills_owned.get(id, 0)) + 1
+	if id == "shield":
+		_shield_hp = 15.0 * int(_skills_owned[id])
+	if id == "whirlwind":
+		_rebuild_whirl_blades()
+	_pending_choices -= 1
+	_choice_panel.visible = false
+	_choosing = false
+	_toast = "學會 %s Lv.%d" % [SkillData.SKILLS[id].name, int(_skills_owned[id])]
+	_toast_timer = 1.8
+	if _pending_choices > 0:
+		_show_choices()
+
+
+func _rebuild_whirl_blades() -> void:
+	for b in _whirl_blades:
+		b.queue_free()
+	_whirl_blades.clear()
+	var count: int = int(_skills_owned.get("whirlwind", 0))
+	for i in count:
+		var blade := Node3D.new()
+		_box(blade, Vector3.ZERO, Vector3(0.16, 0.9, 0.42), Color(0.75, 0.95, 1.0))
+		add_child(blade)
+		_whirl_blades.append(blade)
+
+
+func _nearest_monster(max_dist: float) -> Dictionary:
+	var best := {}
+	var best_d := max_dist * max_dist
+	for m in _monsters:
+		var d: float = _player_pos.distance_squared_to(m.pos)
+		if d < best_d:
+			best_d = d
+			best = m
+	return best
+
+
+func _update_skills(delta: float) -> void:
+	# Effects cleanup.
+	var kept_fx: Array[Dictionary] = []
+	for fx in _effects:
+		fx.life -= delta
+		if fx.life > 0.0:
+			kept_fx.append(fx)
+		else:
+			(fx.node as Node3D).queue_free()
+	_effects = kept_fx
+	# Heal regen + shield regen.
+	var heal_lv: int = int(_skills_owned.get("heal", 0))
+	if heal_lv > 0:
+		_player_hp = minf(_hero.max_hp, _player_hp + 0.9 * heal_lv * delta)
+	var shield_lv: int = int(_skills_owned.get("shield", 0))
+	if shield_lv > 0:
+		_shield_regen_delay = maxf(0.0, _shield_regen_delay - delta)
+		if _shield_regen_delay <= 0.0:
+			_shield_hp = minf(15.0 * shield_lv, _shield_hp + 2.5 * delta)
+	# Timed offensive skills.
+	for id in ["fireball", "ice_arrow", "lightning"]:
+		var lv: int = int(_skills_owned.get(id, 0))
+		if lv <= 0:
+			continue
+		var timer: float = float(_skill_timers.get(id, 0.5)) - delta
+		if timer <= 0.0:
+			timer = SkillData.SKILL_INTERVAL[id]
+			_cast_skill(id, lv)
+		_skill_timers[id] = timer
+	# Whirlwind blades orbit and damage.
+	if not _whirl_blades.is_empty():
+		_whirl_angle += delta * 3.4
+		var lv: int = int(_skills_owned.get("whirlwind", 1))
+		var tick: float = float(_skill_timers.get("whirlwind", 0.0)) - delta
+		var do_damage := tick <= 0.0
+		if do_damage:
+			tick = 0.4
+		_skill_timers["whirlwind"] = tick
+		for i in _whirl_blades.size():
+			var a := _whirl_angle + TAU * float(i) / float(_whirl_blades.size())
+			var bp := _player_pos + Vector3(cos(a), 0.8, sin(a)) * 2.3
+			_whirl_blades[i].position = bp
+			_whirl_blades[i].rotation.y = -a
+			if do_damage:
+				for m in _monsters:
+					if bp.distance_to(m.pos) < 1.15:
+						m.hp -= 1.2 + 0.9 * lv
+						m.flash = 0.12
+						_spawn_damage_number(m.pos, 1.2 + 0.9 * lv, false)
+
+
+func _cast_skill(id: String, lv: int) -> void:
+	match id:
+		"fireball":
+			var target := _nearest_monster(16.0)
+			if target.is_empty():
+				return
+			var dir: Vector3 = target.pos - _player_pos
+			dir.y = 0
+			dir = dir.normalized()
+			var node := Node3D.new()
+			_sphere(node, Vector3(0, 0.9, 0), 0.42, Color(1.0, 0.45, 0.15))
+			_sphere(node, Vector3(0, 0.9, 0), 0.26, Color(1.0, 0.80, 0.30))
+			node.position = _player_pos + dir * 0.8
+			add_child(node)
+			_projectiles.append({"pos": node.position, "vel": dir * 9.0,
+				"life": 1.8, "node": node, "kind": "fireball",
+				"damage": 3.0 + 2.0 * lv, "aoe": 2.4 + 0.3 * lv})
+		"ice_arrow":
+			var target := _nearest_monster(15.0)
+			if target.is_empty():
+				return
+			var dir: Vector3 = target.pos - _player_pos
+			dir.y = 0
+			dir = dir.normalized()
+			var node := Node3D.new()
+			var shard := _box(node, Vector3(0, 0.9, 0), Vector3(0.18, 0.18, 0.85),
+				Color(0.55, 0.85, 1.0))
+			shard.rotation.y = atan2(dir.x, dir.z)
+			node.position = _player_pos + dir * 0.8
+			add_child(node)
+			_projectiles.append({"pos": node.position, "vel": dir * 13.0,
+				"life": 1.4, "node": node, "kind": "ice",
+				"damage": 1.6 + 1.1 * lv, "slow": 1.6 + 0.4 * lv})
+		"lightning":
+			if _monsters.is_empty():
+				return
+			var shuffled := _monsters.duplicate()
+			shuffled.shuffle()
+			var count := mini(1 + lv, shuffled.size())
+			for i in count:
+				var m: Dictionary = shuffled[i]
+				var dmg := 2.5 + 1.6 * lv
+				m.hp -= dmg
+				m.flash = 0.15
+				_spawn_damage_number(m.pos, dmg, false)
+				var bolt := Node3D.new()
+				_box(bolt, Vector3(0, 2.6, 0), Vector3(0.22, 5.2, 0.22),
+					Color(1.0, 0.95, 0.45))
+				bolt.position = m.pos
+				add_child(bolt)
+				_effects.append({"node": bolt, "life": 0.22})

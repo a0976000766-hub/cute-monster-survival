@@ -20,6 +20,8 @@ func _init() -> void:
 		ok = false
 	for i in 240:
 		scene._player_hp = maxf(scene._player_hp, 60.0)
+		if scene._choosing:
+			scene._on_skill_chosen(0)
 		scene._process(0.05)
 	print("monsters=", scene._monsters.size(), " kills=", scene._game.run_kills,
 		" hp=", scene._player_hp, " time=", scene._game.run_time)
@@ -31,6 +33,8 @@ func _init() -> void:
 		"hp": 0.5, "max_hp": 45.0, "wobble": 0.0, "flash": 0.0, "node": king_node})
 	for i in 80:
 		scene._player_hp = maxf(scene._player_hp, 60.0)
+		if scene._choosing:
+			scene._on_skill_chosen(0)
 		scene._process(0.05)
 	scene._gain_xp(10)
 	print("after combat kills=", scene._game.run_kills, " level=", scene._level,
@@ -50,6 +54,8 @@ func _init() -> void:
 	var before: Vector3 = scene._player_pos
 	for i in 20:
 		scene._player_hp = maxf(scene._player_hp, 60.0)
+		if scene._choosing:
+			scene._on_skill_chosen(0)
 		scene._process(0.05)
 	print("joy_vector=", scene._joy_vector, " moved=", scene._player_pos - before)
 	if scene._joy_vector.x < 0.5 or scene._player_pos.x - before.x < 0.5:
@@ -59,6 +65,8 @@ func _init() -> void:
 	# P2-03: first death revives at 50% HP, second death ends the run.
 	scene._player_hp = 0.0
 	for i in 80:
+		if scene._choosing:
+			scene._on_skill_chosen(0)
 		scene._process(0.05)
 	print("after first death hp=", scene._player_hp, " revives=", scene._revives_left)
 	if scene._player_hp <= 0.0 or scene._revives_left != 0:
@@ -68,6 +76,8 @@ func _init() -> void:
 	scene._player_hp = 0.0
 	scene._hurt_cooldown = 0.0
 	for i in 40:
+		if scene._choosing:
+			scene._on_skill_chosen(0)
 		scene._process(0.05)
 	if scene._game.screen != GameManager.Screen.RESULTS:
 		ok = false
