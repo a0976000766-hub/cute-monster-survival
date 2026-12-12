@@ -525,7 +525,9 @@ func _update_battle(delta: float) -> void:
 
 	_spawn_timer -= delta
 	if _spawn_timer <= 0.0:
-		_spawn_timer = clampf(1.15 - _game.run_time * 0.006, 0.32, 1.15)
+		_spawn_timer = clampf(MonsterData.SPAWN_INTERVAL_START
+			- _game.run_time * MonsterData.SPAWN_INTERVAL_DECAY,
+			MonsterData.SPAWN_INTERVAL_MIN, MonsterData.SPAWN_INTERVAL_START)
 		_spawn_monster()
 	_fire_timer -= delta
 	if _fire_timer <= 0.0:
@@ -543,15 +545,23 @@ func _update_battle(delta: float) -> void:
 
 
 func _spawn_monster() -> void:
+	if _monsters.size() >= MonsterData.MAX_ALIVE:
+		return
+	var t := _game.run_time
 	var roll := _rng.randf()
 	var kind := "slime"
-	var t := _game.run_time
 	if t > 75.0 and roll < 0.05:
 		kind = "king"
-	elif t > 40.0 and roll < 0.28:
-		kind = "grape"
-	elif t > 15.0 and roll < 0.55:
+	elif t > 55.0 and roll < 0.20:
+		kind = "skeleton"
+	elif t > 35.0 and roll < 0.38:
+		kind = "bat"
+	elif t > 20.0 and roll < 0.55:
+		kind = "goblin"
+	elif t > 15.0 and roll < 0.72:
 		kind = "jelly"
+	elif t > 40.0 and roll < 0.85:
+		kind = "grape"
 	var data: Dictionary = MonsterData.TYPES[kind]
 	var angle := _rng.randf_range(0.0, TAU)
 	var pos := _player_pos + Vector3(cos(angle), 0, sin(angle)) * \
@@ -559,36 +569,74 @@ func _spawn_monster() -> void:
 	var half := MonsterData.WORLD_SIZE * SCALE / 2.0 - 1.5
 	pos.x = clampf(pos.x, -half, half)
 	pos.z = clampf(pos.z, -half, half)
-	var hp_scale := 1.0 + t / 90.0
+	var hp_scale := 1.0 + t * MonsterData.HP_SCALE_PER_SECOND
 	var node := _build_monster_node(kind, data)
 	node.position = pos
 	add_child(node)
 	_monsters.append({"kind": kind, "pos": pos, "hp": data.hp * hp_scale,
 		"max_hp": data.hp * hp_scale, "wobble": _rng.randf_range(0.0, TAU),
-		"flash": 0.0, "node": node})
+		"flash": 0.0, "node": node, "state_timer": _rng.randf_range(1.2, 2.4),
+		"dashing": 0.0})
 
 
 func _build_monster_node(kind: String, data: Dictionary) -> Node3D:
 	var node := Node3D.new()
 	var r: float = data.radius * MONSTER_SCALE
-	var body := _sphere(node, Vector3(0, r * 0.82, 0), r, data.color, 0.88)
+	var fly_y := 1.15 if kind == "bat" else 0.0
+	var body := _sphere(node, Vector3(0, r * 0.82 + fly_y, 0), r, data.color, 0.88)
 	body.name = "Body"
-	_sphere(node, Vector3(-r * 0.34, r * 1.02, -r * 0.82), r * 0.13,
+	_sphere(node, Vector3(-r * 0.34, r * 1.02 + fly_y, -r * 0.82), r * 0.13,
 		Color(0.15, 0.15, 0.20))
-	_sphere(node, Vector3(r * 0.34, r * 1.02, -r * 0.82), r * 0.13,
+	_sphere(node, Vector3(r * 0.34, r * 1.02 + fly_y, -r * 0.82), r * 0.13,
 		Color(0.15, 0.15, 0.20))
-	_sphere(node, Vector3(-r * 0.62, r * 0.72, -r * 0.72), r * 0.18, data.cheek)
-	_sphere(node, Vector3(r * 0.62, r * 0.72, -r * 0.72), r * 0.18, data.cheek)
-	if kind == "king":
-		_box(node, Vector3(0, r * 1.78, 0), Vector3(r * 0.9, r * 0.42, r * 0.9),
-			Color(1.0, 0.82, 0.25))
+	_sphere(node, Vector3(-r * 0.62, r * 0.72 + fly_y, -r * 0.72), r * 0.18, data.cheek)
+	_sphere(node, Vector3(r * 0.62, r * 0.72 + fly_y, -r * 0.72), r * 0.18, data.cheek)
+	match kind:
+		"king":
+			_box(node, Vector3(0, r * 1.78, 0), Vector3(r * 0.9, r * 0.42, r * 0.9),
+				Color(1.0, 0.82, 0.25))
+		"goblin": # Pointy ears + dagger.
+			for side in [-1.0, 1.0]:
+				var ear := MeshInstance3D.new()
+				var cone := CylinderMesh.new()
+				cone.top_radius = 0.01
+				cone.bottom_radius = r * 0.22
+				cone.height = r * 0.85
+				ear.mesh = cone
+				ear.material_override = _mat(data.color)
+				ear.position = Vector3(side * r * 0.95, r * 1.15, 0)
+				ear.rotation_degrees.z = side * -72.0
+				node.add_child(ear)
+			var dagger := _box(node, Vector3(r * 1.05, r * 0.55, -r * 0.4),
+				Vector3(0.07, r * 0.9, 0.16), Color(0.85, 0.88, 0.92))
+			dagger.rotation_degrees.x = 40
+		"skeleton": # Dark eye sockets + rib lines.
+			_sphere(node, Vector3(-r * 0.34, r * 1.02, -r * 0.86), r * 0.20,
+				Color(0.10, 0.10, 0.12))
+			_sphere(node, Vector3(r * 0.34, r * 1.02, -r * 0.86), r * 0.20,
+				Color(0.10, 0.10, 0.12))
+			for i in 3:
+				_box(node, Vector3(0, r * (0.42 + i * 0.22), -r * 0.80),
+					Vector3(r * 1.05, 0.06, 0.05), Color(0.55, 0.55, 0.52))
+		"bat": # Flapping wings (animated in update).
+			for side in [-1.0, 1.0]:
+				var pivot := Node3D.new()
+				pivot.name = "WingL" if side < 0 else "WingR"
+				pivot.position = Vector3(side * r * 0.7, r * 0.95 + fly_y, 0)
+				node.add_child(pivot)
+				_sphere(pivot, Vector3(side * r * 0.75, 0, 0), r * 0.72,
+					Color(0.55, 0.42, 0.78), 0.28)
+			_sphere(node, Vector3(-r * 0.30, r * 1.55 + fly_y, 0), r * 0.20,
+				data.color, 1.5)
+			_sphere(node, Vector3(r * 0.30, r * 1.55 + fly_y, 0), r * 0.20,
+				data.color, 1.5)
 	# HP bar.
-	var bg := _box(node, Vector3(0, r * 2.05, 0), Vector3(r * 1.8, 0.11, 0.03),
+	var bg := _box(node, Vector3(0, r * 2.05 + fly_y, 0), Vector3(r * 1.8, 0.11, 0.03),
 		Color(0, 0, 0, 0.45))
 	bg.material_override = _mat_unique(Color(0, 0, 0, 0.45))
 	(bg.material_override as StandardMaterial3D).billboard_mode = \
 		BaseMaterial3D.BILLBOARD_ENABLED
-	var fill := _box(node, Vector3(0, r * 2.05, 0), Vector3(r * 1.72, 0.07, 0.04),
+	var fill := _box(node, Vector3(0, r * 2.05 + fly_y, 0), Vector3(r * 1.72, 0.07, 0.04),
 		Color(0.45, 0.90, 0.45))
 	fill.name = "HpFill"
 	fill.material_override = _mat_unique(Color(0.45, 0.90, 0.45))
@@ -667,7 +715,21 @@ func _update_monsters(delta: float) -> void:
 		to_player.y = 0
 		var reach: float = data.radius * MONSTER_SCALE + PLAYER_RADIUS - 0.15
 		if to_player.length() > reach:
-			m.pos += to_player.normalized() * data.speed * SPEED_SCALE * delta
+			var dir := to_player.normalized()
+			var speed_mul := 1.0
+			match str(data.get("behavior", "chase")):
+				"dash":
+					m.state_timer -= delta
+					if m.dashing > 0.0:
+						m.dashing -= delta
+						speed_mul = 3.2
+					elif m.state_timer <= 0.0 and to_player.length() < 7.0:
+						m.dashing = 0.38
+						m.state_timer = _rng.randf_range(1.6, 2.6)
+				"sine":
+					var side := Vector3(-dir.z, 0, dir.x)
+					dir = (dir + side * sin(m.wobble * 1.7) * 0.85).normalized()
+			m.pos += dir * data.speed * SPEED_SCALE * speed_mul * delta
 		elif _hurt_cooldown <= 0.0:
 			_player_hp -= data.damage
 			_hurt_cooldown = SkillData.HURT_COOLDOWN
@@ -682,6 +744,11 @@ func _update_monsters(delta: float) -> void:
 		body.scale.y = 0.88 + sin(m.wobble) * 0.10
 		body.material_override = _mat(Color(1, 1, 1)) if m.flash > 0.0 \
 			else _mat(data.color)
+		if m.kind == "bat":
+			var flap := sin(m.wobble * 3.2) * 0.85
+			(node.get_node("WingL") as Node3D).rotation.z = flap
+			(node.get_node("WingR") as Node3D).rotation.z = -flap
+			node.position.y = sin(m.wobble * 1.6) * 0.22
 		var fill := node.get_node("HpFill") as MeshInstance3D
 		var ratio := clampf(m.hp / m.max_hp, 0.0, 1.0)
 		fill.scale.x = maxf(ratio, 0.001)

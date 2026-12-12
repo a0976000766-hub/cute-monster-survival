@@ -14,7 +14,23 @@ const TYPES := {
 	"grape": {"name": "葡萄怪", "hp": 12.0, "speed": 68.0, "radius": 40.0,
 		"damage": 18.0, "xp": 4, "coin_chance": 0.35,
 		"color": Color(0.62, 0.48, 0.95), "cheek": Color(0.85, 0.65, 1.0)},
+	"goblin": {"name": "哥布林", "hp": 5.0, "speed": 125.0, "radius": 28.0,
+		"damage": 10.0, "xp": 2, "coin_chance": 0.25, "behavior": "dash",
+		"color": Color(0.35, 0.72, 0.30), "cheek": Color(0.85, 0.95, 0.55)},
+	"skeleton": {"name": "骷髏兵", "hp": 14.0, "speed": 78.0, "radius": 30.0,
+		"damage": 16.0, "xp": 4, "coin_chance": 0.30, "behavior": "chase",
+		"color": Color(0.94, 0.93, 0.88), "cheek": Color(0.75, 0.75, 0.72)},
+	"bat": {"name": "蝙蝠", "hp": 3.0, "speed": 150.0, "radius": 24.0,
+		"damage": 7.0, "xp": 2, "coin_chance": 0.15, "behavior": "sine",
+		"color": Color(0.42, 0.32, 0.62), "cheek": Color(0.85, 0.60, 0.95)},
 	"king": {"name": "史萊姆王", "hp": 45.0, "speed": 55.0, "radius": 58.0,
 		"damage": 28.0, "xp": 15, "coin_chance": 1.0,
 		"color": Color(0.30, 0.70, 0.95), "cheek": Color(1.0, 0.70, 0.60)},
 }
+
+# Spawn/difficulty rules (P2-04), centralized.
+const MAX_ALIVE := 60
+const SPAWN_INTERVAL_START := 1.15
+const SPAWN_INTERVAL_MIN := 0.30
+const SPAWN_INTERVAL_DECAY := 0.006
+const HP_SCALE_PER_SECOND := 1.0 / 90.0
