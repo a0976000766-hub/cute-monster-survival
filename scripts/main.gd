@@ -430,7 +430,14 @@ func _process(delta: float) -> void:
 		_update_battle(delta)
 	_hud.visible = _game.screen == GameManager.Screen.BATTLE
 	# Camera: angled top-down follow.
-	var cam_target := _player_pos + Vector3(0, 14.5, 8.0)
+	# Portrait phones see far less horizontally: pull the camera back.
+	var view := get_viewport().get_visible_rect().size
+	var aspect: float = view.x / maxf(view.y, 1.0)
+	var dist_mul := 1.0
+	if aspect < 1.0:
+		dist_mul = clampf(1.15 / maxf(aspect, 0.35), 1.6, 2.6)
+	_camera.fov = 58.0 if aspect < 1.0 else 50.0
+	var cam_target := _player_pos + Vector3(0, 14.5, 8.0) * dist_mul
 	_camera.position = _camera.position.lerp(cam_target, minf(1.0, delta * 6.0)) \
 		if _camera.position != Vector3.ZERO else cam_target
 	_camera.look_at(_player_pos + Vector3(0, 0.5, -1.5), Vector3.UP)
