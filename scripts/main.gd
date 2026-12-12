@@ -66,6 +66,9 @@ var _choice_buttons: Array[Button] = []
 var _whirl_blades: Array[Node3D] = []
 var _whirl_angle := 0.0
 var _effects: Array[Dictionary] = []
+var _boss_spawned := false
+var _boss_bar: ProgressBar
+var _boss_label: Label
 
 var _rng := RandomNumberGenerator.new()
 var _mat_cache: Dictionary = {}
@@ -143,7 +146,7 @@ func _build_world() -> void:
 	var env := WorldEnvironment.new()
 	var e := Environment.new()
 	e.background_mode = Environment.BG_COLOR
-	e.background_color = Color(0.62, 0.85, 0.62)
+	e.background_color = Color(0.45, 0.72, 0.66)
 	e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	e.ambient_light_color = Color(1, 1, 1)
 	e.ambient_light_energy = 1.0
@@ -164,7 +167,10 @@ void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
 void fragment() {
 	vec2 cell = floor(wp.xz / 4.0);
 	float c = mod(cell.x + cell.y, 2.0);
-	ALBEDO = mix(vec3(0.66, 0.88, 0.62), vec3(0.60, 0.84, 0.57), c);
+	ALBEDO = mix(vec3(0.55, 0.82, 0.60), vec3(0.47, 0.76, 0.55), c);
+	vec2 g = fract(wp.xz / 4.0);
+	float sparkle = step(0.985, sin(wp.x * 12.9898 + wp.z * 78.233) * 43758.5453 - floor(sin(wp.x * 12.9898 + wp.z * 78.233) * 43758.5453));
+	ALBEDO += vec3(0.35, 0.30, 0.10) * sparkle * step(0.92, g.x) * step(0.92, g.y);
 }
 """
 	var sm := ShaderMaterial.new()
@@ -190,8 +196,29 @@ void fragment() {
 			continue
 		_box(_world, p + Vector3(0, 0.7, 0), Vector3(0.45, 1.4, 0.45),
 			Color(0.55, 0.38, 0.22))
-		_sphere(_world, p + Vector3(0, 2.1, 0), 1.25, Color(0.35, 0.72, 0.38))
-		_sphere(_world, p + Vector3(0.7, 1.6, 0.3), 0.85, Color(0.42, 0.78, 0.42))
+		var magic := i % 3 == 0
+		_sphere(_world, p + Vector3(0, 2.1, 0), 1.25,
+			Color(0.45, 0.55, 0.85) if magic else Color(0.35, 0.72, 0.38))
+		_sphere(_world, p + Vector3(0.7, 1.6, 0.3), 0.85,
+			Color(0.60, 0.70, 0.95) if magic else Color(0.42, 0.78, 0.42))
+	# Glowing mushrooms + crystals + fireflies (magic forest).
+	for i in 46:
+		var p := Vector3(_rng.randf_range(-half + 2, half - 2), 0,
+			_rng.randf_range(-half + 2, half - 2))
+		_box(_world, p + Vector3(0, 0.22, 0), Vector3(0.16, 0.44, 0.16),
+			Color(0.95, 0.92, 0.85))
+		_sphere(_world, p + Vector3(0, 0.52, 0), 0.34,
+			Color(0.55, 0.85, 1.0) if i % 2 == 0 else Color(0.95, 0.55, 0.85), 0.55)
+	for i in 22:
+		var p := Vector3(_rng.randf_range(-half + 3, half - 3), 0,
+			_rng.randf_range(-half + 3, half - 3))
+		var crystal := _box(_world, p + Vector3(0, 0.55, 0),
+			Vector3(0.34, 1.1, 0.34), Color(0.65, 0.55, 1.0))
+		crystal.rotation_degrees = Vector3(12, _rng.randf_range(0, 360), 8)
+	for i in 70:
+		var p := Vector3(_rng.randf_range(-half + 2, half - 2),
+			_rng.randf_range(0.8, 2.6), _rng.randf_range(-half + 2, half - 2))
+		_sphere(_world, p, 0.07, Color(1.0, 0.95, 0.55))
 
 
 func _build_hero() -> void:
@@ -337,6 +364,10 @@ func _start_battle() -> void:
 	_fire_interval = _hero.fire_interval
 	_death_timer = -1.0
 	_revives_left = SkillData.REVIVE_COUNT
+	_boss_spawned = false
+	if _boss_bar:
+		_boss_bar.visible = false
+		_boss_label.visible = false
 	_skills_owned.clear()
 	_skill_timers.clear()
 	_shield_hp = 0.0
@@ -384,11 +415,33 @@ func _build_hud() -> void:
 	_toast_label.add_theme_font_size_override("font_size", 38)
 	_toast_label.add_theme_color_override("font_color", Color(1.0, 0.55, 0.15))
 	_hud.add_child(_toast_label)
+	_boss_label = Label.new()
+	_boss_label.text = "森林巨獸"
+	_boss_label.anchor_left = 0.5
+	_boss_label.anchor_right = 0.5
+	_boss_label.offset_left = -200
+	_boss_label.offset_right = 200
+	_boss_label.offset_top = 130
+	_boss_label.offset_bottom = 175
+	_boss_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_boss_label.add_theme_font_size_override("font_size", 36)
+	_boss_label.add_theme_color_override("font_color", Color(0.85, 0.20, 0.15))
+	_boss_label.visible = false
+	_hud.add_child(_boss_label)
+	_boss_bar = _make_bar(Vector2.ZERO, Vector2(700, 30), Color(0.85, 0.25, 0.20))
+	_boss_bar.anchor_left = 0.5
+	_boss_bar.anchor_right = 0.5
+	_boss_bar.offset_left = -350
+	_boss_bar.offset_right = 350
+	_boss_bar.offset_top = 178
+	_boss_bar.offset_bottom = 208
+	_boss_bar.value = 100.0
+	_boss_bar.visible = false
 	# Virtual joystick (bottom-left), drawn by JoystickDraw below.
 	_joystick = Control.new()
 	_joystick.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	_joystick.position = Vector2(36, -236)
-	_joystick.size = Vector2(200, 200)
+	_joystick.position = Vector2(30, -330)
+	_joystick.size = Vector2(300, 300)
 	_joystick.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_joystick.set_script(load("res://scripts/ui/joystick.gd"))
 	_hud.add_child(_joystick)
@@ -427,7 +480,7 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch:
 		var touch := event as InputEventScreenTouch
 		var center := _joystick.global_position + _joystick.size / 2.0
-		if touch.pressed and touch.position.distance_to(center) < 170.0:
+		if touch.pressed and touch.position.distance_to(center) < 240.0:
 			_joy_touch_id = touch.index
 			_joy_press_time = 0.0
 			_joy_press_pos = touch.position
@@ -481,9 +534,9 @@ func _load_joy_layout() -> void:
 func _update_joy(screen_pos: Vector2) -> void:
 	var center := _joystick.global_position + _joystick.size / 2.0
 	var offset := screen_pos - center
-	if offset.length() > 78.0:
-		offset = offset.normalized() * 78.0
-	_joy_vector = offset / 78.0
+	if offset.length() > 112.0:
+		offset = offset.normalized() * 112.0
+	_joy_vector = offset / 112.0
 	_joystick.set("knob", offset)
 
 
@@ -611,6 +664,10 @@ func _update_battle(delta: float) -> void:
 			- _game.run_time * MonsterData.SPAWN_INTERVAL_DECAY,
 			MonsterData.SPAWN_INTERVAL_MIN, MonsterData.SPAWN_INTERVAL_START)
 		_spawn_monster()
+	if not _boss_spawned and _game.run_time >= 120.0:
+		_boss_spawned = true
+		_spawn_boss()
+	_update_boss_bar()
 	_fire_timer -= delta
 	if _fire_timer <= 0.0:
 		_fire_timer = _fire_interval
@@ -674,6 +731,25 @@ func _build_monster_node(kind: String, data: Dictionary) -> Node3D:
 	_sphere(node, Vector3(-r * 0.62, r * 0.72 + fly_y, -r * 0.72), r * 0.18, data.cheek)
 	_sphere(node, Vector3(r * 0.62, r * 0.72 + fly_y, -r * 0.72), r * 0.18, data.cheek)
 	match kind:
+		"boss": # Tree beast: trunk, canopy, branch arms, glowing eyes, antlers.
+			_box(node, Vector3(0, r * 0.9, 0), Vector3(r * 1.15, r * 1.9, r * 1.0),
+				Color(0.42, 0.30, 0.18))
+			_sphere(node, Vector3(0, r * 2.25, 0), r * 1.15, Color(0.30, 0.62, 0.32))
+			_sphere(node, Vector3(-r * 0.85, r * 1.95, 0.2), r * 0.8,
+				Color(0.38, 0.70, 0.36))
+			_sphere(node, Vector3(r * 0.85, r * 1.95, -0.2), r * 0.8,
+				Color(0.45, 0.55, 0.85))
+			for side in [-1.0, 1.0]:
+				var arm := _box(node, Vector3(side * r * 1.05, r * 1.05, 0),
+					Vector3(r * 0.95, r * 0.34, r * 0.34), Color(0.42, 0.30, 0.18))
+				arm.rotation_degrees.z = side * 28.0
+				_sphere(node, Vector3(side * r * 0.34, r * 1.28, -r * 0.55),
+					r * 0.17, Color(1.0, 0.85, 0.25))
+				var antler := _box(node, Vector3(side * r * 0.62, r * 2.95, 0),
+					Vector3(0.14, r * 0.95, 0.14), Color(0.60, 0.45, 0.28))
+				antler.rotation_degrees.z = side * -32.0
+			_box(node, Vector3(0, r * 0.82, -r * 0.54), Vector3(r * 0.55, 0.12, 0.06),
+				Color(0.15, 0.10, 0.06))
 		"king":
 			_box(node, Vector3(0, r * 1.78, 0), Vector3(r * 0.9, r * 0.42, r * 0.9),
 				Color(1.0, 0.82, 0.25))
@@ -829,6 +905,25 @@ func _update_monsters(delta: float) -> void:
 				"sine":
 					var side := Vector3(-dir.z, 0, dir.x)
 					dir = (dir + side * sin(m.wobble * 1.7) * 0.85).normalized()
+			if m.kind == "boss":
+				m.summon_timer = float(m.summon_timer) - delta
+				if float(m.summon_timer) <= 0.0:
+					m.summon_timer = 7.0
+					for s_i in 3:
+						_spawn_minion(m.pos)
+				if float(m.slam_timer) > 0.0:
+					m.slam_timer = float(m.slam_timer) - delta
+					speed_mul = 0.0
+					if float(m.slam_timer) <= 0.0:
+						_boss_slam(m.pos)
+				elif to_player.length() < 4.6:
+					m.slam_timer = 0.85
+					var ring := Node3D.new()
+					_sphere(ring, Vector3(0, 0.06, 0), 3.6,
+						Color(1.0, 0.25, 0.15, 0.40), 0.05)
+					ring.position = m.pos
+					add_child(ring)
+					_effects.append({"node": ring, "life": 0.85})
 			var slow_mul := 1.0
 			if float(m.get("slow_timer", 0.0)) > 0.0:
 				m.slow_timer = float(m.slow_timer) - delta
@@ -1149,3 +1244,68 @@ func _cast_skill(id: String, lv: int) -> void:
 				bolt.position = m.pos
 				add_child(bolt)
 				_effects.append({"node": bolt, "life": 0.22})
+
+
+func _spawn_boss() -> void:
+	_toast = "警告！森林巨獸出現了！"
+	_toast_timer = 3.0
+	var data: Dictionary = MonsterData.TYPES["boss"]
+	var angle := _rng.randf_range(0.0, TAU)
+	var pos := _player_pos + Vector3(cos(angle), 0, sin(angle)) * 17.0
+	var half := MonsterData.WORLD_SIZE * SCALE / 2.0 - 3.0
+	pos.x = clampf(pos.x, -half, half)
+	pos.z = clampf(pos.z, -half, half)
+	var node := _build_monster_node("boss", data)
+	node.position = pos
+	add_child(node)
+	_monsters.append({"kind": "boss", "pos": pos, "hp": data.hp,
+		"max_hp": data.hp, "wobble": 0.0, "flash": 0.0, "node": node,
+		"state_timer": 4.0, "dashing": 0.0, "slam_timer": 0.0,
+		"summon_timer": 6.0})
+	if _boss_bar:
+		_boss_bar.visible = true
+		_boss_label.visible = true
+
+
+func _update_boss_bar() -> void:
+	if not _boss_bar or not _boss_bar.visible:
+		return
+	for m in _monsters:
+		if m.kind == "boss":
+			_boss_bar.value = clampf(m.hp / m.max_hp * 100.0, 0.0, 100.0)
+			return
+	_boss_bar.visible = false
+	_boss_label.visible = false
+	_toast = "森林巨獸被打敗了！大量金幣！"
+	_toast_timer = 3.0
+	_game.run_coins += 50
+
+
+func _spawn_minion(near: Vector3) -> void:
+	var data: Dictionary = MonsterData.TYPES["slime"]
+	var pos := near + Vector3(_rng.randf_range(-3, 3), 0, _rng.randf_range(-3, 3))
+	var node := _build_monster_node("slime", data)
+	node.position = pos
+	add_child(node)
+	_monsters.append({"kind": "slime", "pos": pos, "hp": data.hp * 2.0,
+		"max_hp": data.hp * 2.0, "wobble": _rng.randf_range(0.0, TAU),
+		"flash": 0.0, "node": node, "state_timer": 2.0, "dashing": 0.0})
+
+
+func _boss_slam(at: Vector3) -> void:
+	var boom := Node3D.new()
+	_sphere(boom, Vector3(0, 0.5, 0), 3.4, Color(0.55, 0.40, 0.22, 0.65), 0.45)
+	boom.position = at
+	add_child(boom)
+	_effects.append({"node": boom, "life": 0.35})
+	if _player_pos.distance_to(at) < 3.9 and _hurt_cooldown <= 0.0:
+		var dmg := 26.0
+		if _shield_hp > 0.0:
+			var absorbed := minf(_shield_hp, dmg)
+			_shield_hp -= absorbed
+			dmg -= absorbed
+		_player_hp -= dmg
+		_hurt_cooldown = SkillData.HURT_COOLDOWN
+		_hurt_flash = 0.25
+		_toast = "被森林巨獸重擊！"
+		_toast_timer = 1.4
