@@ -185,9 +185,10 @@ func _build_hero() -> void:
 	_hero_node.scale = Vector3.ONE * 1.35
 	add_child(_hero_node)
 	_hero_parts.clear()
-	var body_c: Color = _hero.body
-	var belly_c: Color = _hero.belly
-	# Shadow blob.
+	# Character designs follow the user's pixel-art reference sheet:
+	# knight (grey helm + spear), witch (purple hat/robe + crystal staff),
+	# elf archer (blonde hair + green outfit + bow). Front = -Z.
+	var skin := Color(1.0, 0.85, 0.70)
 	var shadow := _sphere(_hero_node, Vector3(0, 0.03, 0), 0.55,
 		Color(0, 0, 0, 0.18), 0.08)
 	shadow.material_override = _mat_unique(Color(0, 0, 0, 0.18))
@@ -195,70 +196,99 @@ func _build_hero() -> void:
 	rig.name = "Rig"
 	_hero_node.add_child(rig)
 	_hero_parts["rig"] = rig
-	# Body + belly + head merged chibi style.
-	var body := _sphere(rig, Vector3(0, 0.72, 0), 0.58, body_c, 1.05)
+	var body_c: Color = _hero.body
+	var body := _sphere(rig, Vector3(0, 0.66, 0), 0.56, body_c, 1.02)
 	_hero_parts["body"] = body
-	_sphere(rig, Vector3(0, 0.58, -0.34), 0.40, belly_c, 1.0)
-	# Eyes + cheeks (front = -Z).
-	_sphere(rig, Vector3(-0.20, 0.92, -0.50), 0.085, Color(0.13, 0.16, 0.20))
-	_sphere(rig, Vector3(0.20, 0.92, -0.50), 0.085, Color(0.13, 0.16, 0.20))
-	_sphere(rig, Vector3(-0.38, 0.72, -0.42), 0.11, Color(1.0, 0.65, 0.70))
-	_sphere(rig, Vector3(0.38, 0.72, -0.42), 0.11, Color(1.0, 0.65, 0.70))
+	# Face (skin) slightly forward, eyes, cheeks.
+	_sphere(rig, Vector3(0, 0.86, -0.30), 0.40, skin, 0.95)
+	_sphere(rig, Vector3(-0.16, 0.92, -0.64), 0.07, Color(0.13, 0.16, 0.20))
+	_sphere(rig, Vector3(0.16, 0.92, -0.64), 0.07, Color(0.13, 0.16, 0.20))
+	_sphere(rig, Vector3(-0.30, 0.74, -0.56), 0.09, Color(1.0, 0.65, 0.70))
+	_sphere(rig, Vector3(0.30, 0.74, -0.56), 0.09, Color(1.0, 0.65, 0.70))
 	# Arms + feet with pivots for walk swing.
 	for side in [-1.0, 1.0]:
 		var arm_pivot := Node3D.new()
-		arm_pivot.position = Vector3(side * 0.55, 0.85, 0)
+		arm_pivot.position = Vector3(side * 0.52, 0.82, 0)
 		rig.add_child(arm_pivot)
-		_sphere(arm_pivot, Vector3(side * 0.10, -0.28, 0), 0.17, body_c)
+		_sphere(arm_pivot, Vector3(side * 0.10, -0.26, 0), 0.16, body_c)
 		_hero_parts["arm_l" if side < 0 else "arm_r"] = arm_pivot
 		var foot_pivot := Node3D.new()
-		foot_pivot.position = Vector3(side * 0.26, 0.28, 0)
+		foot_pivot.position = Vector3(side * 0.24, 0.26, 0)
 		rig.add_child(foot_pivot)
-		_sphere(foot_pivot, Vector3(0, -0.16, -0.08), 0.19,
-			Color(0.35, 0.30, 0.32), 0.7)
+		_sphere(foot_pivot, Vector3(0, -0.15, -0.08), 0.18,
+			Color(0.35, 0.28, 0.24), 0.7)
 		_hero_parts["foot_l" if side < 0 else "foot_r"] = foot_pivot
-	# Class accessory.
 	match _player.selected_hero:
-		"swordsman":
-			_sphere(rig, Vector3(0, 1.30, 0), 0.30, Color(0.78, 0.83, 0.90), 0.75)
-			var sword := _box(rig, Vector3(0.85, 0.75, -0.25),
-				Vector3(0.10, 0.95, 0.22), Color(0.88, 0.92, 0.96))
-			sword.rotation_degrees = Vector3(35, 0, -25)
-			_box(rig, Vector3(0.72, 0.42, -0.05), Vector3(0.34, 0.09, 0.30),
-				Color(0.95, 0.78, 0.30))
-		"mage":
-			var hat := MeshInstance3D.new()
+		"swordsman": # Knight: grey helmet dome, visor slits, spear.
+			_sphere(rig, Vector3(0, 1.02, 0.02), 0.52, Color(0.78, 0.82, 0.88), 0.92)
+			_box(rig, Vector3(0, 1.42, 0), Vector3(0.14, 0.22, 0.60),
+				Color(0.65, 0.70, 0.78))
+			for i in 5:
+				_box(rig, Vector3(-0.24 + i * 0.12, 0.88, -0.52),
+					Vector3(0.055, 0.30, 0.06), Color(0.16, 0.18, 0.22))
+			_box(rig, Vector3(0, 0.48, -0.48), Vector3(0.62, 0.16, 0.10),
+				Color(0.65, 0.70, 0.78))
+			var spear := _box(rig, Vector3(0.82, 0.85, -0.15),
+				Vector3(0.07, 1.70, 0.07), Color(0.60, 0.42, 0.24))
+			spear.rotation_degrees.z = 6
+			var tip := MeshInstance3D.new()
 			var cone := CylinderMesh.new()
-			cone.top_radius = 0.02
-			cone.bottom_radius = 0.52
-			cone.height = 0.95
-			hat.mesh = cone
-			hat.material_override = _mat(Color(0.45, 0.35, 0.85))
-			hat.position = Vector3(0.08, 1.62, 0)
-			hat.rotation_degrees.z = -12
+			cone.top_radius = 0.01
+			cone.bottom_radius = 0.11
+			cone.height = 0.42
+			tip.mesh = cone
+			tip.material_override = _mat(Color(0.95, 0.75, 0.35))
+			tip.position = Vector3(0.73, 1.88, -0.15)
+			rig.add_child(tip)
+		"mage": # Witch: purple robe, big bent hat, white hair, crystal staff.
+			_sphere(rig, Vector3(-0.42, 0.78, -0.18), 0.20, Color(0.95, 0.95, 0.98), 1.6)
+			_sphere(rig, Vector3(0.42, 0.78, -0.18), 0.20, Color(0.95, 0.95, 0.98), 1.6)
+			var brim := MeshInstance3D.new()
+			var disc := CylinderMesh.new()
+			disc.top_radius = 0.72
+			disc.bottom_radius = 0.72
+			disc.height = 0.09
+			brim.mesh = disc
+			brim.material_override = _mat(Color(0.48, 0.22, 0.72))
+			brim.position = Vector3(0, 1.28, 0)
+			brim.rotation_degrees.z = -7
+			rig.add_child(brim)
+			var hat := MeshInstance3D.new()
+			var cone2 := CylinderMesh.new()
+			cone2.top_radius = 0.03
+			cone2.bottom_radius = 0.46
+			cone2.height = 0.95
+			hat.mesh = cone2
+			hat.material_override = _mat(Color(0.55, 0.28, 0.80))
+			hat.position = Vector3(0.10, 1.72, 0)
+			hat.rotation_degrees.z = -18
 			rig.add_child(hat)
-			_sphere(rig, Vector3(0.28, 2.05, 0), 0.13, Color(1.0, 0.85, 0.30))
-			_box(rig, Vector3(0.80, 0.80, -0.20), Vector3(0.09, 1.05, 0.09),
-				Color(0.55, 0.38, 0.22))
-			_sphere(rig, Vector3(0.80, 1.42, -0.20), 0.17, Color(1.0, 0.60, 0.30))
-		"archer":
-			_sphere(rig, Vector3(0.22, 1.42, 0), 0.16, Color(0.40, 0.80, 0.40), 1.5)
+			_sphere(rig, Vector3(0, 0.62, -0.50), 0.13, Color(0.98, 0.80, 0.30))
+			_box(rig, Vector3(-0.82, 0.85, -0.15), Vector3(0.07, 1.55, 0.07),
+				Color(0.50, 0.34, 0.20))
+			_sphere(rig, Vector3(-0.82, 1.72, -0.15), 0.19, Color(0.95, 0.45, 0.95), 1.35)
+		"archer": # Elf archer: blonde hair, green outfit, bow.
+			_sphere(rig, Vector3(0, 1.00, 0.16), 0.50, Color(0.98, 0.82, 0.35), 1.05)
+			_sphere(rig, Vector3(-0.44, 0.72, -0.05), 0.19, Color(0.98, 0.82, 0.35), 1.7)
+			_sphere(rig, Vector3(0.44, 0.72, -0.05), 0.19, Color(0.98, 0.82, 0.35), 1.7)
+			_box(rig, Vector3(0, 0.44, -0.50), Vector3(0.58, 0.14, 0.10),
+				Color(0.55, 0.38, 0.20))
 			var bow := MeshInstance3D.new()
 			var torus := TorusMesh.new()
-			torus.inner_radius = 0.42
-			torus.outer_radius = 0.50
+			torus.inner_radius = 0.40
+			torus.outer_radius = 0.48
 			bow.mesh = torus
-			bow.material_override = _mat(Color(0.55, 0.38, 0.20))
-			bow.position = Vector3(0.78, 0.80, -0.25)
+			bow.material_override = _mat(Color(0.60, 0.42, 0.22))
+			bow.position = Vector3(0.78, 0.82, -0.25)
 			bow.rotation_degrees = Vector3(0, 90, 0)
 			rig.add_child(bow)
 	# HP bar above hero (billboard quads).
-	var bar_bg := _box(_hero_node, Vector3(0, 1.95, 0), Vector3(1.15, 0.14, 0.03),
+	var bar_bg := _box(_hero_node, Vector3(0, 2.05, 0), Vector3(1.15, 0.14, 0.03),
 		Color(0, 0, 0, 0.45))
 	bar_bg.material_override = _mat_unique(Color(0, 0, 0, 0.45))
 	(bar_bg.material_override as StandardMaterial3D).billboard_mode = \
 		BaseMaterial3D.BILLBOARD_ENABLED
-	_hero_hp_fill = _box(_hero_node, Vector3(0, 1.95, 0), Vector3(1.08, 0.09, 0.04),
+	_hero_hp_fill = _box(_hero_node, Vector3(0, 2.05, 0), Vector3(1.08, 0.09, 0.04),
 		Color(0.45, 0.95, 0.50))
 	_hero_hp_fill.material_override = _mat_unique(Color(0.45, 0.95, 0.50))
 	(_hero_hp_fill.material_override as StandardMaterial3D).billboard_mode = \

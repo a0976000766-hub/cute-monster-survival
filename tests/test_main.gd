@@ -16,7 +16,7 @@ func _init() -> void:
 	scene._on_hero_chosen("mage")
 	if scene._game.screen != GameManager.Screen.BATTLE:
 		ok = false
-	if scene._hero.name != "法師" or scene._player_hp != 85.0:
+	if scene._hero.name != "女巫" or scene._player_hp != 85.0:
 		ok = false
 	for i in 240:
 		scene._player_hp = maxf(scene._player_hp, 60.0)
