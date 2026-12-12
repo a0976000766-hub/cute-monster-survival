@@ -1,0 +1,7 @@
+.godot/
+*.import
+export/
+*.pck
+*.zip
+build/
+.DS_Store
