@@ -39,6 +39,23 @@ func _init() -> void:
 		ok = false
 	if scene._hero_node == null or scene._joystick == null:
 		ok = false
+	# Joystick regression: touch near joystick must produce a move vector
+	# and move the hero (P2-02 phone bug: gui consumed the touch).
+	var center: Vector2 = scene._joystick.global_position + scene._joystick.size / 2.0
+	var touch := InputEventScreenTouch.new()
+	touch.pressed = true
+	touch.index = 0
+	touch.position = center + Vector2(70, 0)
+	scene._input(touch)
+	var before: Vector3 = scene._player_pos
+	for i in 20:
+		scene._player_hp = maxf(scene._player_hp, 60.0)
+		scene._process(0.05)
+	print("joy_vector=", scene._joy_vector, " moved=", scene._player_pos - before)
+	if scene._joy_vector.x < 0.5 or scene._player_pos.x - before.x < 0.5:
+		ok = false
+	touch.pressed = false
+	scene._input(touch)
 	scene._player_hp = 0.0
 	for i in 40:
 		scene._process(0.05)

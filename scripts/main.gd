@@ -7,6 +7,7 @@ extends Node3D
 const PLAYER_RADIUS := 0.55
 const SCALE := 0.1
 const MONSTER_SCALE := 0.027
+const SPEED_SCALE := 0.02
 
 var _game := GameManager.new()
 var _player := PlayerData.new()
@@ -331,6 +332,7 @@ func _build_hud() -> void:
 	_joystick.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	_joystick.position = Vector2(36, -236)
 	_joystick.size = Vector2(200, 200)
+	_joystick.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_joystick.set_script(load("res://scripts/ui/joystick.gd"))
 	_hud.add_child(_joystick)
 
@@ -360,7 +362,7 @@ func _format_time(t: float) -> String:
 	return "%d:%02d" % [s / 60, s % 60]
 
 
-func _unhandled_input(event: InputEvent) -> void:
+func _input(event: InputEvent) -> void:
 	if _game.screen != GameManager.Screen.BATTLE:
 		return
 	if event is InputEventScreenTouch:
@@ -436,7 +438,7 @@ func _update_battle(delta: float) -> void:
 	var move := Vector3(move2.x, 0, move2.y)
 	if move.length() > 0.05:
 		move = move.normalized()
-		_player_pos += move * _hero.speed * SCALE * delta
+		_player_pos += move * _hero.speed * SPEED_SCALE * delta
 		_walk_phase += delta * 11.0
 		if not _mouse_aim:
 			_aim_dir = move
@@ -562,7 +564,7 @@ func _fire() -> void:
 	node.position = _player_pos + dir * (PLAYER_RADIUS + 0.25)
 	add_child(node)
 	_projectiles.append({"pos": node.position,
-		"vel": dir * _hero.projectile_speed * SCALE, "life": 1.4, "node": node})
+		"vel": dir * _hero.projectile_speed * SPEED_SCALE, "life": 1.4, "node": node})
 
 
 func _update_projectiles(delta: float) -> void:
@@ -604,7 +606,7 @@ func _update_monsters(delta: float) -> void:
 		to_player.y = 0
 		var reach: float = data.radius * MONSTER_SCALE + PLAYER_RADIUS - 0.15
 		if to_player.length() > reach:
-			m.pos += to_player.normalized() * data.speed * SCALE * delta
+			m.pos += to_player.normalized() * data.speed * SPEED_SCALE * delta
 		elif _hurt_cooldown <= 0.0:
 			_player_hp -= data.damage
 			_hurt_cooldown = 0.55
